@@ -117,6 +117,8 @@ struct GameRequest {
     options: Options,
 }
 
+/// Creates a game from a validated quiz and options, returning its code and
+/// the host's watcher id.
 #[post("/add")]
 async fn add(data: Data<AppState>, request: web::Json<GameRequest>) -> impl Responder {
     let request = request.into_inner();
@@ -151,6 +153,7 @@ async fn add(data: Data<AppState>, request: web::Json<GameRequest>) -> impl Resp
     }))
 }
 
+/// Whether a game with this code still exists.
 #[get("/alive/{game_id}")]
 async fn alive(data: web::Data<AppState>, game_id: web::Path<GameId>) -> impl Responder {
     data.game_manager.exists(game_id.into_inner()).is_ok().to_string()
@@ -182,6 +185,7 @@ fn websocket_heartbeat_verifier(mut session: actix_ws::Session) -> impl Fn(bytes
     }
 }
 
+/// Opens the websocket a host or player plays a game over.
 #[get("/watch/{game_id}/{watcher_id}")]
 #[allow(clippy::too_many_lines)]
 async fn watch(

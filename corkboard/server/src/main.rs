@@ -44,6 +44,7 @@ struct AppState {
     storage: Memory,
 }
 
+/// Serves a stored image by its id, or 404 if it has expired or never existed.
 #[get("/get/{media_id}")]
 async fn get_full(data: web::Data<AppState>, path: web::Path<MediaId>) -> impl Responder {
     match data.storage.retrieve(path.into_inner()).await {
@@ -79,6 +80,7 @@ impl actix_web::error::ResponseError for ImageDecodingError {
     }
 }
 
+/// Shrinks an uploaded image to a thumbnail and returns it, storing nothing.
 #[post("/thumbnail")]
 async fn thumbnail(image_upload: MultipartForm<ImageUpload>) -> impl Responder {
     let ImageUpload { image } = image_upload.into_inner();
@@ -92,6 +94,7 @@ async fn thumbnail(image_upload: MultipartForm<ImageUpload>) -> impl Responder {
     )
 }
 
+/// Stores an uploaded image for an hour and returns the id to fetch it by.
 #[post("/upload")]
 async fn upload(data: web::Data<AppState>, image_upload: MultipartForm<ImageUpload>) -> impl Responder {
     let ImageUpload { image } = image_upload.into_inner();
