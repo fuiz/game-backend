@@ -1178,7 +1178,7 @@ impl Game {
                             total_players,
                             player_scores,
                             correctness_stats,
-                        } = self.leaderboard.host_summary(!self.options.no_leaderboard);
+                        } = self.leaderboard.host_summary();
 
                         SummaryMessage::Host {
                             stats: correctness_stats,
@@ -1974,7 +1974,7 @@ impl Game {
                         total_players,
                         player_scores,
                         correctness_stats,
-                    } = self.leaderboard.host_summary(!self.options.no_leaderboard);
+                    } = self.leaderboard.host_summary();
                     SummaryMessage::Host {
                         stats: correctness_stats,
                         player_count: total_players,

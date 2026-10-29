@@ -203,21 +203,13 @@ impl Leaderboard {
     /// Computes comprehensive final game statistics
     ///
     /// Generates detailed statistics about the completed game, including
-    /// per-question performance data and individual player score breakdowns.
-    /// The statistics can show either real scores or normalized scores (0/1).
-    ///
-    /// # Arguments
-    ///
-    /// * `show_real_score` - Whether to show actual point values or binary (0/1) scores
+    /// per-question performance data and individual player score breakdowns,
+    /// with the actual points earned.
     ///
     /// # Returns
     ///
     /// A `FinalSummary` containing detailed game statistics and player performance data
-    fn compute_final_summary(&self, show_real_score: bool) -> FinalSummary {
-        let map_score = |s: u64| {
-            if show_real_score { s } else { s.min(1) }
-        };
-
+    fn compute_final_summary(&self) -> FinalSummary {
         let total_players = self
             .points_earned
             .iter()
@@ -241,7 +233,7 @@ impl Leaderboard {
                 .map(|points_earned| {
                     points_earned
                         .iter()
-                        .map(|(id, points)| (*id, map_score(*points)))
+                        .map(|(id, points)| (*id, *points))
                         .collect::<FxHashMap<_, _>>()
                 })
                 .enumerate()
@@ -269,16 +261,11 @@ impl Leaderboard {
     /// the result for subsequent calls. This is more efficient than recomputing
     /// statistics multiple times.
     ///
-    /// # Arguments
-    ///
-    /// * `show_real_score` - Whether to show actual point values or binary (0/1) scores
-    ///
     /// # Returns
     ///
     /// A reference to the cached `FinalSummary`
-    fn final_summary(&self, show_real_score: bool) -> &FinalSummary {
-        self.final_summary
-            .get_or_init(|| self.compute_final_summary(show_real_score))
+    fn final_summary(&self) -> &FinalSummary {
+        self.final_summary.get_or_init(|| self.compute_final_summary())
     }
 
     /// Generates summary statistics for the game host
@@ -287,9 +274,8 @@ impl Leaderboard {
     /// including the total number of players and per-question performance
     /// statistics (how many players earned points vs. didn't).
     ///
-    /// # Arguments
-    ///
-    /// * `show_real_score` - Whether to use actual point values or binary scoring
+    /// Scores are always the actual points earned, even in games without a
+    /// leaderboard, so the host can still rank players in an export.
     ///
     /// # Returns
     ///
@@ -297,8 +283,8 @@ impl Leaderboard {
     /// - Total number of players
     /// - A vector of (player_id, points_earned) for each player
     /// - A vector of (players_earned, players_didnt) for each question
-    pub fn host_summary(&self, show_real_score: bool) -> HostSummary {
-        let final_summary = self.final_summary(show_real_score);
+    pub fn host_summary(&self) -> HostSummary {
+        let final_summary = self.final_summary();
 
         HostSummary {
             total_players: final_summary.player_to_points.len(),
@@ -326,10 +312,15 @@ impl Leaderboard {
     ///
     /// A vector containing the player's score for each question in order
     pub fn player_summary(&self, id: Id, show_real_score: bool) -> Vec<u64> {
-        self.final_summary(show_real_score)
+        self.final_summary()
             .player_to_points
             .get(&id)
-            .map_or(vec![0; self.points_earned.len()], std::clone::Clone::clone)
+            .map_or(vec![0; self.points_earned.len()], |points| {
+                points
+                    .iter()
+                    .map(|&s| if show_real_score { s } else { s.min(1) })
+                    .collect()
+            })
     }
 
     /// Points each entrant earned on the slide at `index`, empty for a slide
@@ -490,7 +481,7 @@ mod tests {
             total_players,
             player_scores,
             correctness_stats,
-        } = leaderboard.host_summary(true);
+        } = leaderboard.host_summary();
 
         assert_eq!(total_players, 3);
         assert_eq!(
@@ -510,26 +501,30 @@ mod tests {
     }
 
     #[test]
-    fn test_leaderboard_host_summary_binary_scoring() {
+    fn test_leaderboard_host_summary_real_after_binary_player_summary() {
         let mut leaderboard = Leaderboard::default();
         let id1 = Id::new();
         let id2 = Id::new();
 
-        // Add scores with different values
         leaderboard.add_scores(&[(id1, 100), (id2, 0)]);
+
+        // A binary player summary must not leak into the host's scores.
+        assert_eq!(leaderboard.player_summary(id1, false), vec![1]);
 
         let HostSummary {
             total_players,
             player_scores,
             correctness_stats,
-        } = leaderboard.host_summary(false);
+        } = leaderboard.host_summary();
 
         assert_eq!(total_players, 2);
         assert_eq!(
             player_scores.iter().sorted().collect_vec(),
-            [(id1, vec![1]), (id2, vec![0])].iter().sorted().collect_vec()
-        ); // Binary scoring
-        assert_eq!(correctness_stats[0], (1, 1)); // Only one player earned points (binary)
+            [(id1, vec![100]), (id2, vec![0])].iter().sorted().collect_vec()
+        );
+        assert_eq!(correctness_stats[0], (1, 1));
+
+        assert_eq!(leaderboard.player_summary(id1, true), vec![100]);
     }
 
     #[test]
@@ -541,7 +536,6 @@ mod tests {
         leaderboard.add_scores(&[(id1, 100), (id2, 50)]);
         leaderboard.add_scores(&[(id1, 25), (id2, 75)]);
 
-        // Test real scoring first (this caches the result)
         let summary1 = leaderboard.player_summary(id1, true);
         assert_eq!(summary1, vec![100, 25]);
 
@@ -558,7 +552,6 @@ mod tests {
         leaderboard.add_scores(&[(id1, 100), (id2, 0)]);
         leaderboard.add_scores(&[(id1, 0), (id2, 50)]);
 
-        // Test binary scoring first (this caches the result with binary mode)
         let summary1_binary = leaderboard.player_summary(id1, false);
         assert_eq!(summary1_binary, vec![1, 0]); // 100 -> 1, 0 -> 0
 
