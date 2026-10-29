@@ -71,7 +71,7 @@ impl DurableObject for GameManager {
                 let game_instance = req.json::<GameManagerInstance>().await?;
 
                 loop {
-                    let random_game_id = GameId::new();
+                    let random_game_id = GameId::new(&mut crate::tick::SecureRng);
 
                     let game = self.get_game(&random_game_id.to_string()).await;
 

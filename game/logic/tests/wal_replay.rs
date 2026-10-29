@@ -6,6 +6,10 @@
 //! real, then rebuild them from nothing but the log and compare the persisted
 //! bytes.
 
+mod common;
+
+use common::SampledTick;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -22,7 +26,6 @@ use fuiz::{
     },
     session::Tunnel,
     settings::Settings,
-    tick::Tick,
     wal::{Entry, Event, Replay, apply},
     watcher::{Id, ValueKind},
 };
@@ -42,7 +45,7 @@ impl Tunnel for Wire {
 /// [`apply`], and every applied event is appended to the log.
 struct Session {
     game: Game,
-    log: Vec<Entry>,
+    log: Vec<Entry<SampledTick>>,
     connected: Rc<RefCell<FxHashSet<Id>>>,
     seq: u64,
     /// Alarms the game asked for, drained by the caller to fire them back in.
@@ -78,7 +81,7 @@ impl Session {
         }
 
         self.seq += 1;
-        let tick = Tick::sample();
+        let tick = SampledTick::sample();
 
         let connected = Rc::clone(&self.connected);
         let pending = Rc::clone(&self.pending);
@@ -100,7 +103,7 @@ impl Session {
     }
 
     fn join(&mut self, index: usize) -> Id {
-        let player = Id::new();
+        let player = common::new_id();
         self.record(Event::Joined(player));
         self.record(Event::Received(
             player,
@@ -227,7 +230,7 @@ fn options() -> Options {
 /// Plays a whole game, answers and all, and rebuilds it from the log.
 #[test]
 fn a_replayed_game_matches_the_game_it_replays() {
-    let host = Id::new();
+    let host = common::new_id();
     let mut session = Session::new(quiz(3), options(), host);
 
     let players: Vec<Id> = (0..8).map(|index| session.join(index)).collect();
@@ -264,7 +267,7 @@ fn a_replayed_game_matches_the_game_it_replays() {
 /// reproduce the gap rather than re-time everyone at replay speed.
 #[test]
 fn replay_preserves_time_based_scores() {
-    let host = Id::new();
+    let host = common::new_id();
     let mut session = Session::new(quiz(1), options(), host);
     let players: Vec<Id> = (0..4).map(|index| session.join(index)).collect();
 
@@ -304,7 +307,7 @@ fn replay_preserves_time_based_scores() {
 /// is what tells it who is still there. Replay reconstructs that from the log.
 #[test]
 fn replay_reproduces_disconnects() {
-    let host = Id::new();
+    let host = common::new_id();
     let mut session = Session::new(quiz(2), options(), host);
     let players: Vec<Id> = (0..6).map(|index| session.join(index)).collect();
 
@@ -346,7 +349,7 @@ fn replay_reproduces_disconnects() {
 /// same teams rather than a fresh random arrangement.
 #[test]
 fn replay_reproduces_random_team_formation() {
-    let host = Id::new();
+    let host = common::new_id();
     // Team options carry private fields, so build them the way a request does.
     let teamed: Options = serde_json::from_str(
         r#"{ "random_names": null, "show_answers": false, "no_leaderboard": false,
@@ -377,7 +380,7 @@ fn replay_reproduces_random_team_formation() {
 /// snapshot and dropping the entries it covers, must not double-apply them.
 #[test]
 fn replay_skips_entries_a_snapshot_already_covers() {
-    let host = Id::new();
+    let host = common::new_id();
     let mut session = Session::new(quiz(1), options(), host);
     let players: Vec<Id> = (0..4).map(|index| session.join(index)).collect();
 
@@ -420,7 +423,7 @@ fn replay_skips_entries_a_snapshot_already_covers() {
 /// join, so it has to come back the same on replay.
 #[test]
 fn replay_reproduces_random_player_names() {
-    let host = Id::new();
+    let host = common::new_id();
     let named: Options = serde_json::from_str(
         r#"{ "random_names": { "Petname": 2 }, "show_answers": false, "no_leaderboard": false,
              "teams": null, "profanity": "Allow" }"#,
@@ -429,7 +432,7 @@ fn replay_reproduces_random_player_names() {
 
     let mut session = Session::new(quiz(1), named, host);
     for _ in 0..20 {
-        let player = Id::new();
+        let player = common::new_id();
         session.record(Event::Joined(player));
     }
 
@@ -448,7 +451,7 @@ fn replay_reproduces_random_player_names() {
 /// so nothing the tunnel finder is asked about can depend on it.
 #[test]
 fn a_refused_join_leaves_nothing_behind() {
-    let host = Id::new();
+    let host = common::new_id();
     let mut capped = Settings::default();
     capped.fuiz.max_player_count = 4; // the host plus three players
 
@@ -458,7 +461,7 @@ fn a_refused_join_leaves_nothing_behind() {
     }
 
     // A fourth player is over the cap. The event is logged either way.
-    let refused = Id::new();
+    let refused = common::new_id();
     session.record(Event::Joined(refused));
 
     assert_eq!(
@@ -483,7 +486,7 @@ fn a_refused_join_leaves_nothing_behind() {
 /// replay still counts as connected can no longer be reached through it.
 #[test]
 fn replay_reproduces_a_kick() {
-    let host = Id::new();
+    let host = common::new_id();
     let mut session = Session::new(quiz(2), options(), host);
     let players: Vec<Id> = (0..4).map(|index| session.join(index)).collect();
 
@@ -528,7 +531,7 @@ fn replay_reproduces_a_kick() {
 /// The ghost handshake a returning client actually sends.
 #[test]
 fn replay_handles_ghost_reconnects() {
-    let host = Id::new();
+    let host = common::new_id();
     let mut session = Session::new(quiz(1), options(), host);
     let player = session.join(0);
 
@@ -545,5 +548,65 @@ fn replay_handles_ghost_reconnects() {
         bytes(&rebuilt),
         bytes(&session.game),
         "a ghost reconnect should replay cleanly"
+    );
+}
+
+/// A snapshot taken after some players dropped, loaded back by a woken object.
+/// The dropped players must stay dropped: if they come back counted as live,
+/// a question everyone else finished is no longer finished, and the host's
+/// "Next" from its results screen is thrown away as stale.
+#[test]
+fn a_snapshot_keeps_departed_players_departed() {
+    // Untimed, so the answering window closes only once everyone live has voted.
+    let poll = r#"{ "Poll": { "title": "Which season?", "introduce_question": 5000, "time_limit": null,
+        "points_awarded": 0, "answers": [ { "Text": "Summer" }, { "Text": "Winter" } ] } }"#;
+    let config = Fuiz {
+        title: "Untimed poll".to_string(),
+        slides: serde_json::from_str(&format!("[{poll},{poll}]")).expect("slides deserialize"),
+    };
+    let host = common::new_id();
+    let mut session = Session::new(config, options(), host);
+    let players: Vec<Id> = (0..6).map(|index| session.join(index)).collect();
+
+    // The intro alarms carry the slide on to its answering window.
+    session.host_next(host);
+    session.drain_alarms();
+
+    session.record(Event::Left(players[0]));
+    session.record(Event::Left(players[1]));
+
+    // The object writes a snapshot here, mid-question.
+    let snapshot = bytes(&session.game);
+    let snapshot_seq = session.seq;
+    let connected = session.connected.borrow().clone();
+
+    for player in &players[2..] {
+        session.record(Event::Received(
+            *player,
+            IncomingMessage::Player(IncomingPlayerMessage::IndexAnswer(0)),
+        ));
+    }
+    let live_screen = host_screen(&session.game);
+    assert!(
+        matches!(
+            live_screen,
+            HostScreen::Slide(SlidePosition::Poll {
+                phase: fuiz::fuiz::poll::Phase::AnswersResults,
+                ..
+            })
+        ),
+        "every live player answered, so the live game should be on results, not {live_screen:?}"
+    );
+
+    let mut rebuilt: Game = ciborium::from_reader(snapshot.as_slice()).expect("snapshot decodes");
+    let mut replay = Replay::from_snapshot(snapshot_seq, connected);
+    for entry in &session.log {
+        replay.step(&mut rebuilt, entry);
+    }
+
+    assert_eq!(
+        host_screen(&rebuilt),
+        live_screen,
+        "a game loaded from a snapshot should be on the screen the host sees"
     );
 }

@@ -55,12 +55,12 @@ pub enum Event {
 /// One log record: an event, the nondeterministic inputs it consumed, and its
 /// position in the sequence.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Entry {
+pub struct Entry<T> {
     /// Position in the log. Monotonic from 1, and the key entries are stored
     /// under, so a snapshot can name the prefix it already covers.
     pub seq: u64,
     /// The clock reading and seed the handler ran with.
-    pub tick: Tick,
+    pub tick: T,
     /// What happened.
     pub event: Event,
 }
@@ -94,7 +94,7 @@ impl Tunnel for Sink {
 pub fn apply<F, S>(
     game: &mut Game,
     event: &Event,
-    tick: Tick,
+    tick: impl Tick,
     schedule_message: S,
     tunnel_finder: F,
 ) -> Result<(), crate::watcher::Error>
@@ -155,7 +155,7 @@ impl Replay {
 
     /// Folds one entry into `game`, or skips it if the snapshot already covers
     /// it. Returns whether it was applied.
-    pub fn step(&mut self, game: &mut Game, entry: &Entry) -> bool {
+    pub fn step<T: Tick>(&mut self, game: &mut Game, entry: &Entry<T>) -> bool {
         if entry.seq <= self.applied {
             return false;
         }

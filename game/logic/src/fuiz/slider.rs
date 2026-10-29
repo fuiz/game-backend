@@ -452,7 +452,7 @@ impl PhasedSlide<f64> for State {
         _team_manager: Option<&TeamManager<crate::names::NameStyle>>,
         watchers: &Watchers,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         index: usize,
         count: usize,
@@ -551,7 +551,7 @@ impl State {
         &mut self,
         watchers: &Watchers,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         index: usize,
         count: usize,
@@ -631,7 +631,7 @@ impl State {
         &mut self,
         watchers: &Watchers,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         index: usize,
         count: usize,
@@ -650,7 +650,7 @@ impl State {
 
     /// Synchronization message for a newly connected watcher, derived from the
     /// current phase.
-    pub fn state_message(&self, index: usize, count: usize) -> SyncMessage<'_> {
+    pub fn state_message(&self, now: Timestamp, index: usize, count: usize) -> SyncMessage<'_> {
         match self.state() {
             Phase::Unstarted => SyncMessage::SlideAnnouncement {
                 index,
@@ -666,7 +666,7 @@ impl State {
                 duration: self
                     .config
                     .introduce_question
-                    .map(|duration| duration.saturating_sub(self.elapsed())),
+                    .map(|duration| duration.saturating_sub(self.elapsed(now))),
             },
             Phase::Answers => SyncMessage::AnswersAnnouncement {
                 index,
@@ -676,7 +676,7 @@ impl State {
                 duration: self
                     .config
                     .time_limit
-                    .map(|duration| duration.saturating_sub(self.elapsed())),
+                    .map(|duration| duration.saturating_sub(self.elapsed(now))),
                 range: self.config.range,
                 unit: self.config.unit.as_deref(),
                 answered_count: get_answered_count(self),
@@ -700,7 +700,7 @@ impl State {
         &mut self,
         watchers: &Watchers,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         message: &crate::AlarmMessage,
         index: usize,
@@ -730,7 +730,7 @@ impl QuestionReceiveMessage for State {
         watchers: &Watchers,
         team_manager: Option<&TeamManager<crate::names::NameStyle>>,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         index: usize,
         count: usize,
@@ -752,7 +752,7 @@ impl QuestionReceiveMessage for State {
         watcher_id: Id,
         message: IncomingPlayerMessage,
         watchers: &Watchers,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
     ) {
         if self.state() != Phase::Answers {

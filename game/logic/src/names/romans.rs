@@ -28,17 +28,17 @@ static NAME_PARTS: LazyLock<NameParts> = LazyLock::new(|| NameParts {
 ///
 /// Returns a vector of name parts: `[praenomen, nomen, cognomen]` if
 /// `config.praenomen` is `true`, otherwise `[nomen, cognomen]`.
-pub fn roman_name(config: &NameConfig, rng: &mut fastrand::Rng) -> Vec<&'static str> {
+pub fn roman_name(config: &NameConfig, rng: &mut impl crate::tick::Rng) -> Vec<&'static str> {
     roman_name_inner(config, false, rng)
 }
 
 /// Same as [`roman_name`] but draws the trailing cognomen from the
 /// pre-pluralized list (Latin plurals, e.g. "Aurelii", "Cicerones").
-pub fn roman_name_plural(config: &NameConfig, rng: &mut fastrand::Rng) -> Vec<&'static str> {
+pub fn roman_name_plural(config: &NameConfig, rng: &mut impl crate::tick::Rng) -> Vec<&'static str> {
     roman_name_inner(config, true, rng)
 }
 
-fn roman_name_inner(config: &NameConfig, plural_cognomen: bool, rng: &mut fastrand::Rng) -> Vec<&'static str> {
+fn roman_name_inner(config: &NameConfig, plural_cognomen: bool, rng: &mut impl crate::tick::Rng) -> Vec<&'static str> {
     let name_parts = &*NAME_PARTS;
     let nomen = name_parts.nomen.random_choice(rng);
     let cognomen = if plural_cognomen {

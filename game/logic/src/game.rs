@@ -972,7 +972,7 @@ impl Game {
     /// use fuiz::watcher::Id;
     /// use fuiz::settings::Settings;
     ///
-    /// let host_id = Id::new();
+    /// let host_id: Id = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b".parse().unwrap();
     /// let options = Options::default();
     /// let fuiz_config = Fuiz::default();
     /// let game = Game::new(fuiz_config, options, host_id, &Settings::default());
@@ -1017,7 +1017,12 @@ impl Game {
     /// * `T` - Type implementing the Tunnel trait for participant communication
     /// * `F` - Function type for finding tunnels by participant ID
     /// * `S` - Function type for scheduling alarm messages
-    pub fn play<F: TunnelFinder, S: ScheduleMessageFn>(&mut self, schedule_message: S, tick: Tick, tunnel_finder: F) {
+    pub fn play<F: TunnelFinder, S: ScheduleMessageFn>(
+        &mut self,
+        schedule_message: S,
+        tick: impl Tick,
+        tunnel_finder: F,
+    ) {
         if let Some(slide) = self.fuiz_config.slides.first() {
             if let Some(team_manager) = &mut self.team_manager
                 && matches!(self.state, State::WaitingScreen)
@@ -1089,7 +1094,7 @@ impl Game {
     pub fn finish_slide<F: TunnelFinder, S: ScheduleMessageFn>(
         &mut self,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
     ) {
         if let State::Slide(current_slide) = &self.state {
@@ -1281,7 +1286,7 @@ impl Game {
     ///
     /// * `T` - Type implementing the Tunnel trait for participant communication
     /// * `F` - Function type for finding tunnels by participant ID
-    fn handle_unassigned<F: TunnelFinder>(&mut self, watcher: Id, tick: Tick, tunnel_finder: F) {
+    fn handle_unassigned<F: TunnelFinder>(&mut self, watcher: Id, tick: impl Tick, tunnel_finder: F) {
         if let Some(name_style) = self.options.random_names {
             // One generator for the whole loop: a replay redrawing from a fresh
             // one per attempt would diverge the moment a name collides.
@@ -1289,7 +1294,10 @@ impl Game {
             loop {
                 let name = name_style.get_name(&mut rng);
 
-                if self.assign_player_name(watcher, &name, &tunnel_finder).is_ok() {
+                if self
+                    .assign_player_name(watcher, &name, tick.now(), &tunnel_finder)
+                    .is_ok()
+                {
                     break;
                 }
             }
@@ -1323,6 +1331,7 @@ impl Game {
         &mut self,
         watcher: Id,
         name: &str,
+        now: crate::time::Timestamp,
         tunnel_finder: F,
     ) -> Result<(), names::Error> {
         let name = self.names.set_name(watcher, name, self.options.profanity)?;
@@ -1330,7 +1339,7 @@ impl Game {
         self.watchers
             .update_watcher_value(watcher, Value::Player(watcher::PlayerValue::Individual));
 
-        self.update_player_with_name(watcher, name, tunnel_finder);
+        self.update_player_with_name(watcher, name, now, tunnel_finder);
 
         Ok(())
     }
@@ -1351,7 +1360,13 @@ impl Game {
     ///
     /// * `T` - Type implementing the Tunnel trait for participant communication
     /// * `F` - Function type for finding tunnels by participant ID
-    pub fn update_player_with_name<F: TunnelFinder>(&mut self, watcher: Id, name: &str, tunnel_finder: F) {
+    pub fn update_player_with_name<F: TunnelFinder>(
+        &mut self,
+        watcher: Id,
+        name: &str,
+        now: crate::time::Timestamp,
+        tunnel_finder: F,
+    ) {
         if let Some(team_manager) = &mut self.team_manager
             && let Some(name) = team_manager.add_player(watcher, &mut self.watchers)
         {
@@ -1382,7 +1397,7 @@ impl Game {
         }
 
         Watchers::send_state(
-            &self.state_message(watcher, ValueKind::Player, &tunnel_finder),
+            &self.state_message(now, watcher, ValueKind::Player, &tunnel_finder),
             watcher,
             tunnel_finder,
         );
@@ -1479,7 +1494,7 @@ impl Game {
     pub fn add_unassigned<F: TunnelFinder>(
         &mut self,
         watcher: Id,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
     ) -> Result<(), watcher::Error> {
         if self.locked {
@@ -1526,7 +1541,7 @@ impl Game {
         watcher_id: Id,
         message: IncomingMessage,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
     ) {
         let Some(watcher_kind) = self.watchers.get_watcher_value_ref(watcher_id).map(Value::kind) else {
@@ -1564,7 +1579,7 @@ impl Game {
         watcher_id: Id,
         message: IncomingMessage,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
     ) {
         match message {
@@ -1599,7 +1614,7 @@ impl Game {
             IncomingMessage::Unassigned(IncomingUnassignedMessage::NameRequest(s))
                 if self.options.random_names.is_none() =>
             {
-                if let Err(e) = self.assign_player_name(watcher_id, &s, &tunnel_finder) {
+                if let Err(e) = self.assign_player_name(watcher_id, &s, tick.now(), &tunnel_finder) {
                     Watchers::send_message(&UpdateMessage::NameError(e).into(), watcher_id, tunnel_finder);
                 }
             }
@@ -1611,7 +1626,7 @@ impl Game {
             }
             message => {
                 if let State::Slide(current_slide) = &mut self.state
-                    && let SlideAction::Next { schedule_message, tick } = current_slide.state.receive_message(
+                    && let SlideAction::Next { schedule_message } = current_slide.state.receive_message(
                         &mut self.leaderboard,
                         &self.watchers,
                         self.team_manager.as_ref(),
@@ -1632,13 +1647,18 @@ impl Game {
 
     /// Moves past the current screen. What the host's "Next" does, and what
     /// an [`AutoAdvanceAlarm`] does on the host's behalf.
-    fn advance<F: TunnelFinder, S: ScheduleMessageFn>(&mut self, schedule_message: S, tick: Tick, tunnel_finder: F) {
+    fn advance<F: TunnelFinder, S: ScheduleMessageFn>(
+        &mut self,
+        schedule_message: S,
+        tick: impl Tick,
+        tunnel_finder: F,
+    ) {
         match &mut self.state {
             State::WaitingScreen | State::TeamDisplay => {
                 self.play(schedule_message, tick, &tunnel_finder);
             }
             State::Slide(current_slide) => {
-                if let SlideAction::Next { schedule_message, tick } = current_slide.state.receive_host_next(
+                if let SlideAction::Next { schedule_message } = current_slide.state.receive_host_next(
                     &mut self.leaderboard,
                     &self.watchers,
                     self.team_manager.as_ref(),
@@ -1723,7 +1743,7 @@ impl Game {
         (screen_before, running_before): (HostScreen, bool),
         scheduled: Option<(AlarmMessage, Duration)>,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
     ) {
         let scheduled = scheduled.or_else(|| {
@@ -1749,7 +1769,7 @@ impl Game {
         if counting_down || self.auto_advance_running != running_before {
             self.watchers.announce_specific(
                 ValueKind::Host,
-                &UpdateMessage::AutoAdvance(self.auto_advance_status()).into(),
+                &UpdateMessage::AutoAdvance(self.auto_advance_status(tick.now())).into(),
                 tunnel_finder,
             );
         }
@@ -1760,14 +1780,13 @@ impl Game {
     }
 
     /// Whether auto-advance is on, and the countdown on the current screen.
-    fn auto_advance_status(&self) -> AutoAdvanceStatus {
+    fn auto_advance_status(&self, now: crate::time::Timestamp) -> AutoAdvanceStatus {
         let next = self
             .auto_advance_pending
             .filter(|pending| self.auto_advance_running && pending.screen == self.current_host_screen())
             .map(|pending| NextAdvance {
                 screen: pending.screen,
-                // Read-only, so the live clock is fine: nothing here is stored.
-                remaining: pending.delay.saturating_sub(pending.since.elapsed()),
+                remaining: pending.delay.saturating_sub(now.duration_since(pending.since)),
                 delay: pending.delay,
             });
 
@@ -1798,7 +1817,7 @@ impl Game {
         &mut self,
         message: &AlarmMessage,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
     ) {
         let before = (self.current_host_screen(), self.auto_advance_running);
@@ -1817,7 +1836,7 @@ impl Game {
         &mut self,
         message: &AlarmMessage,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
     ) {
         let slide_index = match message {
@@ -1844,7 +1863,7 @@ impl Game {
 
         match &mut self.state {
             State::Slide(current_slide) if current_slide.index == slide_index => {
-                if let SlideAction::Next { schedule_message, tick } = current_slide.state.receive_alarm(
+                if let SlideAction::Next { schedule_message } = current_slide.state.receive_alarm(
                     &mut self.leaderboard,
                     &self.watchers,
                     self.team_manager.as_ref(),
@@ -1885,6 +1904,7 @@ impl Game {
     /// * `F` - Function type for finding tunnels by participant ID
     pub fn state_message<F: TunnelFinder>(
         &self,
+        now: crate::time::Timestamp,
         watcher_id: Id,
         watcher_kind: ValueKind,
         tunnel_finder: F,
@@ -1940,6 +1960,7 @@ impl Game {
                 .into(),
             },
             State::Slide(current_slide) => current_slide.state.state_message(
+                now,
                 watcher_id,
                 watcher_kind,
                 self.team_manager.as_ref(),
@@ -2064,7 +2085,7 @@ impl Game {
     ///
     /// * `T` - Type implementing the Tunnel trait for participant communication
     /// * `F` - Function type for finding tunnels by participant ID
-    pub fn update_session<F: TunnelFinder>(&mut self, watcher_id: Id, tick: Tick, tunnel_finder: F) -> Reconnect {
+    pub fn update_session<F: TunnelFinder>(&mut self, watcher_id: Id, tick: impl Tick, tunnel_finder: F) -> Reconnect {
         // Cheap kind probe: Copy value, borrow ends on this line.
         let Some(kind) = self.watchers.get_watcher_value_ref(watcher_id).map(Value::kind) else {
             return Reconnect::NotFound;
@@ -2087,7 +2108,7 @@ impl Game {
         match watcher_value {
             Value::Host => {
                 Watchers::send_state(
-                    &self.state_message(watcher_id, watcher_value.kind(), &tunnel_finder),
+                    &self.state_message(tick.now(), watcher_id, watcher_value.kind(), &tunnel_finder),
                     watcher_id,
                     &tunnel_finder,
                 );
@@ -2095,7 +2116,7 @@ impl Game {
                     &SyncMessage::Metainfo(MetainfoMessage::Host {
                         locked: self.locked,
                         teams: self.team_manager.is_some(),
-                        auto_advance: self.auto_advance_status(),
+                        auto_advance: self.auto_advance_status(tick.now()),
                     })
                     .into(),
                     watcher_id,
@@ -2126,7 +2147,7 @@ impl Game {
                     &tunnel_finder,
                 );
                 Watchers::send_state(
-                    &self.state_message(watcher_id, ValueKind::Player, &tunnel_finder),
+                    &self.state_message(tick.now(), watcher_id, ValueKind::Player, &tunnel_finder),
                     watcher_id,
                     &tunnel_finder,
                 );
@@ -2158,7 +2179,7 @@ impl Game {
     pub fn rejoin<F: TunnelFinder>(
         &mut self,
         watcher_id: Id,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
     ) -> Result<(), watcher::Error> {
         if matches!(
@@ -2176,6 +2197,8 @@ impl Game {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+    use crate::tick::testing::TestTick;
+    use crate::time::test_now;
     use serde_json;
 
     fn test_settings() -> crate::settings::Settings {
@@ -2493,7 +2516,7 @@ mod tests {
         };
 
         assert!(
-            game.add_unassigned(unassigned_id, Tick::default(), tunnel_finder)
+            game.add_unassigned(unassigned_id, TestTick::default(), tunnel_finder)
                 .is_ok()
         );
 
@@ -2515,10 +2538,13 @@ mod tests {
         };
 
         // Add as unassigned first
-        assert!(game.add_unassigned(player_id, Tick::default(), tunnel_finder).is_ok());
+        assert!(
+            game.add_unassigned(player_id, TestTick::default(), tunnel_finder)
+                .is_ok()
+        );
 
         // Update to player with name
-        game.update_player_with_name(player_id, "TestPlayer", tunnel_finder);
+        game.update_player_with_name(player_id, "TestPlayer", test_now(), tunnel_finder);
 
         // Should still have the watcher
         assert!(game.watchers.has_watcher(player_id));
@@ -2584,7 +2610,7 @@ mod tests {
             schedule_called = true;
         };
 
-        game.play(&mut schedule_message, Tick::default(), tunnel_finder);
+        game.play(&mut schedule_message, TestTick::default(), tunnel_finder);
 
         // Should have transitioned to first slide
         assert!(matches!(game.state, State::Slide(_)));
@@ -2602,10 +2628,10 @@ mod tests {
         let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
 
         // Start the game to get to first slide
-        game.play(schedule_message, Tick::default(), tunnel_finder);
+        game.play(schedule_message, TestTick::default(), tunnel_finder);
 
         // Finish the slide
-        game.finish_slide(schedule_message, Tick::default(), tunnel_finder);
+        game.finish_slide(schedule_message, TestTick::default(), tunnel_finder);
 
         // Should show leaderboard or be done (depending on options)
         assert!(matches!(game.state, State::Done) || matches!(game.state, State::Leaderboard(_)));
@@ -2622,13 +2648,13 @@ mod tests {
         let tunnel_finder = |_: crate::watcher::Id| None::<MockTunnel>;
 
         // In the lobby a player is told how many have joined, and the host who.
-        let player_msg = game.state_message(player_id, crate::watcher::ValueKind::Player, tunnel_finder);
+        let player_msg = game.state_message(test_now(), player_id, crate::watcher::ValueKind::Player, tunnel_finder);
         assert!(matches!(
             player_msg,
             crate::SyncMessage::Game(SyncMessage::WaitingCount(_))
         ));
 
-        let host_msg = game.state_message(host_id, crate::watcher::ValueKind::Host, tunnel_finder);
+        let host_msg = game.state_message(test_now(), host_id, crate::watcher::ValueKind::Host, tunnel_finder);
         assert!(matches!(
             host_msg,
             crate::SyncMessage::Game(SyncMessage::WaitingScreen(_))
@@ -2681,16 +2707,22 @@ mod tests {
         };
 
         // Add two players
-        assert!(game.add_unassigned(player1, Tick::default(), tunnel_finder).is_ok());
-        assert!(game.add_unassigned(player2, Tick::default(), tunnel_finder).is_ok());
+        assert!(game.add_unassigned(player1, TestTick::default(), tunnel_finder).is_ok());
+        assert!(game.add_unassigned(player2, TestTick::default(), tunnel_finder).is_ok());
 
         // Assign names to make them players
-        assert!(game.assign_player_name(player1, "Player1", tunnel_finder).is_ok());
-        assert!(game.assign_player_name(player2, "Player2", tunnel_finder).is_ok());
+        assert!(
+            game.assign_player_name(player1, "Player1", test_now(), tunnel_finder)
+                .is_ok()
+        );
+        assert!(
+            game.assign_player_name(player2, "Player2", test_now(), tunnel_finder)
+                .is_ok()
+        );
 
         // Start the game - should move to team display
         let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
-        game.play(schedule_message, Tick::default(), tunnel_finder);
+        game.play(schedule_message, TestTick::default(), tunnel_finder);
 
         assert!(matches!(game.state, State::TeamDisplay));
     }
@@ -2717,7 +2749,7 @@ mod tests {
 
         // A locked game refuses new participants, just like a full one.
         assert_eq!(
-            game.add_unassigned(unassigned_id, Tick::default(), tunnel_finder),
+            game.add_unassigned(unassigned_id, TestTick::default(), tunnel_finder),
             Err(crate::watcher::Error::Locked)
         );
         assert!(!game.watchers.has_watcher(unassigned_id));
@@ -2726,7 +2758,7 @@ mod tests {
         let lock_msg = IncomingMessage::Host(IncomingHostMessage::Lock(false));
         let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
 
-        game.receive_message(host_id, lock_msg, schedule_message, Tick::default(), tunnel_finder);
+        game.receive_message(host_id, lock_msg, schedule_message, TestTick::default(), tunnel_finder);
         assert!(!game.locked);
     }
 
@@ -2744,14 +2776,26 @@ mod tests {
         };
 
         // Add player
-        assert!(game.add_unassigned(player_id, Tick::default(), tunnel_finder).is_ok());
-        assert!(game.assign_player_name(player_id, "TestPlayer", tunnel_finder).is_ok());
+        assert!(
+            game.add_unassigned(player_id, TestTick::default(), tunnel_finder)
+                .is_ok()
+        );
+        assert!(
+            game.assign_player_name(player_id, "TestPlayer", test_now(), tunnel_finder)
+                .is_ok()
+        );
 
         // Try to send host message from player (should be ignored)
         let invalid_msg = IncomingMessage::Host(IncomingHostMessage::Next(HostScreen::Lobby));
         let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
 
-        game.receive_message(player_id, invalid_msg, schedule_message, Tick::default(), tunnel_finder);
+        game.receive_message(
+            player_id,
+            invalid_msg,
+            schedule_message,
+            TestTick::default(),
+            tunnel_finder,
+        );
 
         // State should not change since message doesn't follow sender type
         assert!(matches!(game.state, State::WaitingScreen));
@@ -2777,15 +2821,21 @@ mod tests {
             }
         };
 
-        assert!(game.add_unassigned(player_id, Tick::default(), tunnel_finder).is_ok());
-        assert!(game.assign_player_name(player_id, "Victim", tunnel_finder).is_ok());
+        assert!(
+            game.add_unassigned(player_id, TestTick::default(), tunnel_finder)
+                .is_ok()
+        );
+        assert!(
+            game.assign_player_name(player_id, "Victim", test_now(), tunnel_finder)
+                .is_ok()
+        );
 
         let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
         game.receive_message(
             host_id,
             IncomingMessage::Host(IncomingHostMessage::Kick("Victim".to_owned())),
             schedule_message,
-            Tick::default(),
+            TestTick::default(),
             tunnel_finder,
         );
 
@@ -2793,8 +2843,11 @@ mod tests {
         assert!(!game.watchers.has_watcher(player_id));
         // Name freed so someone else can claim it.
         let new_id = crate::watcher::Id::new();
-        assert!(game.add_unassigned(new_id, Tick::default(), tunnel_finder).is_ok());
-        assert!(game.assign_player_name(new_id, "Victim", tunnel_finder).is_ok());
+        assert!(game.add_unassigned(new_id, TestTick::default(), tunnel_finder).is_ok());
+        assert!(
+            game.assign_player_name(new_id, "Victim", test_now(), tunnel_finder)
+                .is_ok()
+        );
 
         let player_msgs = player_tunnel.messages.lock().unwrap();
         assert!(player_msgs.iter().any(|m| m.contains("Kicked")));
@@ -2819,14 +2872,20 @@ mod tests {
             }
         };
 
-        assert!(game.add_unassigned(player_id, Tick::default(), tunnel_finder).is_ok());
-        assert!(game.assign_player_name(player_id, "Victim", tunnel_finder).is_ok());
+        assert!(
+            game.add_unassigned(player_id, TestTick::default(), tunnel_finder)
+                .is_ok()
+        );
+        assert!(
+            game.assign_player_name(player_id, "Victim", test_now(), tunnel_finder)
+                .is_ok()
+        );
         game.kick_watcher(player_id, tunnel_finder);
         assert!(!game.watchers.has_watcher(player_id));
 
         // The client still holds its old id and reconnects with it. Rather than
         // a silent no-op, rejoin re-admits it as a fresh unnamed participant.
-        assert!(game.rejoin(player_id, Tick::default(), tunnel_finder).is_ok());
+        assert!(game.rejoin(player_id, TestTick::default(), tunnel_finder).is_ok());
         assert!(game.watchers.has_watcher(player_id));
         assert_eq!(
             game.watchers.get_watcher_value(player_id).map(|v| v.kind()),
@@ -2853,7 +2912,7 @@ mod tests {
         // A kicked/new client reconnecting to a locked game is refused, just
         // like one hitting the player cap, so the transport closes it.
         assert_eq!(
-            game.rejoin(player_id, Tick::default(), tunnel_finder),
+            game.rejoin(player_id, TestTick::default(), tunnel_finder),
             Err(crate::watcher::Error::Locked)
         );
         assert!(!game.watchers.has_watcher(player_id));
@@ -2888,25 +2947,25 @@ mod tests {
         game.watchers
             .add_watcher(player_id, crate::watcher::Value::Unassigned)
             .expect("player joins");
-        game.assign_player_name(player_id, "Ada", tunnel_finder)
+        game.assign_player_name(player_id, "Ada", test_now(), tunnel_finder)
             .expect("name is free");
 
         // Start the question and answer it.
         let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
-        game.play(schedule_message, Tick::default(), tunnel_finder);
+        game.play(schedule_message, TestTick::default(), tunnel_finder);
         let screen = game.current_host_screen();
         game.receive_message(
             host_id,
             IncomingMessage::Host(IncomingHostMessage::Next(screen)),
             schedule_message,
-            Tick::default(),
+            TestTick::default(),
             tunnel_finder,
         );
         game.receive_message(
             player_id,
             IncomingMessage::Player(IncomingPlayerMessage::IndexAnswer(0)),
             schedule_message,
-            Tick::default(),
+            TestTick::default(),
             tunnel_finder,
         );
 
@@ -2914,7 +2973,7 @@ mod tests {
             host_id,
             IncomingMessage::Host(IncomingHostMessage::RequestResponses),
             schedule_message,
-            Tick::default(),
+            TestTick::default(),
             tunnel_finder,
         );
 
@@ -2954,7 +3013,7 @@ mod tests {
         game.watchers
             .add_watcher(player_id, crate::watcher::Value::Unassigned)
             .expect("player joins");
-        game.assign_player_name(player_id, "Ada", tunnel_finder)
+        game.assign_player_name(player_id, "Ada", test_now(), tunnel_finder)
             .expect("name is free");
 
         let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
@@ -2964,18 +3023,18 @@ mod tests {
                 host_id,
                 IncomingMessage::Host(IncomingHostMessage::Next(screen)),
                 schedule_message,
-                Tick::default(),
+                TestTick::default(),
                 tunnel_finder,
             );
         };
 
-        game.play(schedule_message, Tick::default(), tunnel_finder);
+        game.play(schedule_message, TestTick::default(), tunnel_finder);
         next(&mut game);
         game.receive_message(
             player_id,
             IncomingMessage::Player(IncomingPlayerMessage::IndexAnswer(1)),
             schedule_message,
-            Tick::default(),
+            TestTick::default(),
             tunnel_finder,
         );
 
@@ -3009,7 +3068,7 @@ mod tests {
         // A reconnecting player is sent the whole recap again.
         player_tunnel.messages.lock().unwrap().clear();
         assert!(matches!(
-            game.update_session(player_id, Tick::default(), tunnel_finder),
+            game.update_session(player_id, TestTick::default(), tunnel_finder),
             Reconnect::Reclaimed
         ));
         let sent = player_tunnel.messages.lock().unwrap().clone();
@@ -3062,11 +3121,12 @@ mod tests {
             game.watchers
                 .add_watcher(id, crate::watcher::Value::Unassigned)
                 .expect("player joins");
-            game.assign_player_name(id, name, all_present).expect("name is free");
+            game.assign_player_name(id, name, test_now(), all_present)
+                .expect("name is free");
         }
 
         let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
-        game.play(schedule_message, Tick::default(), all_present);
+        game.play(schedule_message, TestTick::default(), all_present);
 
         // One socket goes away. The roster keeps the player and reports it.
         let one_dropped = |id: crate::watcher::Id| {
@@ -3077,7 +3137,7 @@ mod tests {
             host_id,
             IncomingMessage::Host(IncomingHostMessage::RequestTeamRosters),
             schedule_message,
-            Tick::default(),
+            TestTick::default(),
             one_dropped,
         );
 
@@ -3118,7 +3178,7 @@ mod tests {
             host_id,
             IncomingMessage::Host(IncomingHostMessage::RequestTeamRosters),
             |_: crate::AlarmMessage, _: std::time::Duration| {},
-            Tick::default(),
+            TestTick::default(),
             tunnel_finder,
         );
 
@@ -3147,14 +3207,14 @@ mod tests {
         game.watchers
             .add_watcher(player_id, crate::watcher::Value::Unassigned)
             .expect("player joins");
-        game.assign_player_name(player_id, "Ada", tunnel_finder)
+        game.assign_player_name(player_id, "Ada", test_now(), tunnel_finder)
             .expect("name is free");
 
         game.receive_message(
             player_id,
             IncomingMessage::Host(IncomingHostMessage::RequestTeamRosters),
             |_: crate::AlarmMessage, _: std::time::Duration| {},
-            Tick::default(),
+            TestTick::default(),
             tunnel_finder,
         );
         // The direct call the Durable Object makes, which skips the kind check
@@ -3202,18 +3262,24 @@ mod tests {
         };
 
         // Players cannot kick anyone; `follows` rejects the Host message.
-        assert!(game.add_unassigned(player_id, Tick::default(), tunnel_finder).is_ok());
+        assert!(
+            game.add_unassigned(player_id, TestTick::default(), tunnel_finder)
+                .is_ok()
+        );
         let other = crate::watcher::Id::new();
         let other_finder = |_: crate::watcher::Id| Some(player_tunnel.clone());
-        assert!(game.add_unassigned(other, Tick::default(), other_finder).is_ok());
-        assert!(game.assign_player_name(other, "Target", other_finder).is_ok());
+        assert!(game.add_unassigned(other, TestTick::default(), other_finder).is_ok());
+        assert!(
+            game.assign_player_name(other, "Target", test_now(), other_finder)
+                .is_ok()
+        );
 
         let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
         game.receive_message(
             player_id,
             IncomingMessage::Host(IncomingHostMessage::Kick("Target".to_owned())),
             schedule_message,
-            Tick::default(),
+            TestTick::default(),
             tunnel_finder,
         );
         assert!(game.watchers.has_watcher(other));
@@ -3234,7 +3300,13 @@ mod tests {
         let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
 
         // Should not panic and should do nothing
-        game.receive_message(nonexistent_id, msg, schedule_message, Tick::default(), tunnel_finder);
+        game.receive_message(
+            nonexistent_id,
+            msg,
+            schedule_message,
+            TestTick::default(),
+            tunnel_finder,
+        );
     }
 
     #[test]
@@ -3259,7 +3331,7 @@ mod tests {
 
         // Add unassigned player - should automatically get a random name
         assert!(
-            game.add_unassigned(unassigned_id, Tick::default(), tunnel_finder)
+            game.add_unassigned(unassigned_id, TestTick::default(), tunnel_finder)
                 .is_ok()
         );
 
@@ -3287,14 +3359,20 @@ mod tests {
         };
 
         // Add two players
-        assert!(game.add_unassigned(player1, Tick::default(), tunnel_finder).is_ok());
-        assert!(game.add_unassigned(player2, Tick::default(), tunnel_finder).is_ok());
+        assert!(game.add_unassigned(player1, TestTick::default(), tunnel_finder).is_ok());
+        assert!(game.add_unassigned(player2, TestTick::default(), tunnel_finder).is_ok());
 
         // Assign same name to first player
-        assert!(game.assign_player_name(player1, "SameName", tunnel_finder).is_ok());
+        assert!(
+            game.assign_player_name(player1, "SameName", test_now(), tunnel_finder)
+                .is_ok()
+        );
 
         // Try to assign same name to second player - should fail
-        assert!(game.assign_player_name(player2, "SameName", tunnel_finder).is_err());
+        assert!(
+            game.assign_player_name(player2, "SameName", test_now(), tunnel_finder)
+                .is_err()
+        );
     }
 
     #[test]
@@ -3323,16 +3401,28 @@ mod tests {
         };
 
         // Add and name players
-        assert!(game.add_unassigned(player1, Tick::default(), tunnel_finder).is_ok());
-        assert!(game.add_unassigned(player2, Tick::default(), tunnel_finder).is_ok());
-        assert!(game.assign_player_name(player1, "Player1", tunnel_finder).is_ok());
-        assert!(game.assign_player_name(player2, "Player2", tunnel_finder).is_ok());
+        assert!(game.add_unassigned(player1, TestTick::default(), tunnel_finder).is_ok());
+        assert!(game.add_unassigned(player2, TestTick::default(), tunnel_finder).is_ok());
+        assert!(
+            game.assign_player_name(player1, "Player1", test_now(), tunnel_finder)
+                .is_ok()
+        );
+        assert!(
+            game.assign_player_name(player2, "Player2", test_now(), tunnel_finder)
+                .is_ok()
+        );
 
         // Send teammate selection message via search
         let teammate_msg = IncomingMessage::Player(IncomingPlayerMessage::SearchTeammate("Player2".to_string()));
         let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
 
-        game.receive_message(player1, teammate_msg, schedule_message, Tick::default(), tunnel_finder);
+        game.receive_message(
+            player1,
+            teammate_msg,
+            schedule_message,
+            TestTick::default(),
+            tunnel_finder,
+        );
 
         // Verify preferences were set (implementation detail - would need team_manager access)
     }
@@ -3348,16 +3438,16 @@ mod tests {
         let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
 
         // Start the game
-        game.play(schedule_message, Tick::default(), tunnel_finder);
+        game.play(schedule_message, TestTick::default(), tunnel_finder);
         assert!(matches!(game.state, State::Slide(_)));
 
         // Finish the slide - should show leaderboard
-        game.finish_slide(schedule_message, Tick::default(), tunnel_finder);
+        game.finish_slide(schedule_message, TestTick::default(), tunnel_finder);
         assert!(matches!(game.state, State::Leaderboard(_)));
 
         // Send next from host while in leaderboard state
         let next_msg = IncomingMessage::Host(IncomingHostMessage::Next(game.current_host_screen()));
-        game.receive_message(host_id, next_msg, schedule_message, Tick::default(), tunnel_finder);
+        game.receive_message(host_id, next_msg, schedule_message, TestTick::default(), tunnel_finder);
 
         // Should be done (since only one slide in test fuiz)
         assert!(matches!(game.state, State::Done));
@@ -3377,11 +3467,11 @@ mod tests {
         let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
 
         // Start the game
-        game.play(schedule_message, Tick::default(), tunnel_finder);
+        game.play(schedule_message, TestTick::default(), tunnel_finder);
         assert!(matches!(game.state, State::Slide(_)));
 
         // Finish the slide - should skip leaderboard and go to done
-        game.finish_slide(schedule_message, Tick::default(), tunnel_finder);
+        game.finish_slide(schedule_message, TestTick::default(), tunnel_finder);
         assert!(matches!(game.state, State::Done));
     }
 
@@ -3396,11 +3486,11 @@ mod tests {
         let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
 
         // Start the game
-        game.play(schedule_message, Tick::default(), tunnel_finder);
+        game.play(schedule_message, TestTick::default(), tunnel_finder);
 
         // Send index message from host (should be handled by slide state)
         let index_msg = IncomingMessage::Host(IncomingHostMessage::Index(0));
-        game.receive_message(host_id, index_msg, schedule_message, Tick::default(), tunnel_finder);
+        game.receive_message(host_id, index_msg, schedule_message, TestTick::default(), tunnel_finder);
     }
 
     #[test]
@@ -3417,7 +3507,7 @@ mod tests {
 
         // Update host session
         assert_eq!(
-            game.update_session(host_id, Tick::default(), tunnel_finder),
+            game.update_session(host_id, TestTick::default(), tunnel_finder),
             Reconnect::Reclaimed
         );
 
@@ -3446,12 +3536,18 @@ mod tests {
         };
 
         // Add player and assign name
-        assert!(game.add_unassigned(player_id, Tick::default(), tunnel_finder).is_ok());
-        assert!(game.assign_player_name(player_id, "TestPlayer", tunnel_finder).is_ok());
+        assert!(
+            game.add_unassigned(player_id, TestTick::default(), tunnel_finder)
+                .is_ok()
+        );
+        assert!(
+            game.assign_player_name(player_id, "TestPlayer", test_now(), tunnel_finder)
+                .is_ok()
+        );
 
         // Update player session - should work with team manager
         assert_eq!(
-            game.update_session(player_id, Tick::default(), tunnel_finder),
+            game.update_session(player_id, TestTick::default(), tunnel_finder),
             Reconnect::Reclaimed
         );
     }
@@ -3475,7 +3571,7 @@ mod tests {
 
         // Join while open, then the host locks the game.
         assert!(
-            game.add_unassigned(unassigned_id, Tick::default(), tunnel_finder)
+            game.add_unassigned(unassigned_id, TestTick::default(), tunnel_finder)
                 .is_ok()
         );
         game.locked = true;
@@ -3483,7 +3579,7 @@ mod tests {
         // Reconnecting reclaims the existing watcher but sends nothing, since it
         // is still unnamed and the game is now locked.
         assert_eq!(
-            game.update_session(unassigned_id, Tick::default(), tunnel_finder),
+            game.update_session(unassigned_id, TestTick::default(), tunnel_finder),
             Reconnect::Reclaimed
         );
     }
@@ -3510,11 +3606,11 @@ mod tests {
         let tunnel_finder = |_: crate::watcher::Id| None::<MockTunnel>;
 
         // Test TeamDisplay state message for player
-        let state_msg = game.state_message(player_id, crate::watcher::ValueKind::Player, tunnel_finder);
+        let state_msg = game.state_message(test_now(), player_id, crate::watcher::ValueKind::Player, tunnel_finder);
         assert!(matches!(state_msg, crate::SyncMessage::Game(SyncMessage::FindTeam(_))));
 
         // Test TeamDisplay state message for host
-        let state_msg = game.state_message(host_id, crate::watcher::ValueKind::Host, tunnel_finder);
+        let state_msg = game.state_message(test_now(), host_id, crate::watcher::ValueKind::Host, tunnel_finder);
         assert!(matches!(
             state_msg,
             crate::SyncMessage::Game(SyncMessage::TeamDisplay(_))
@@ -3535,7 +3631,12 @@ mod tests {
         let unassigned_id = crate::watcher::Id::new();
         let tunnel_finder = |_: crate::watcher::Id| None::<MockTunnel>;
 
-        let state_msg = game.state_message(unassigned_id, crate::watcher::ValueKind::Unassigned, tunnel_finder);
+        let state_msg = game.state_message(
+            test_now(),
+            unassigned_id,
+            crate::watcher::ValueKind::Unassigned,
+            tunnel_finder,
+        );
         assert!(matches!(state_msg, crate::SyncMessage::Game(SyncMessage::NotAllowed)));
     }
 
@@ -3555,7 +3656,7 @@ mod tests {
 
         // Send Next message in Done state - should call mark_as_done
         let next_msg = IncomingMessage::Host(IncomingHostMessage::Next(game.current_host_screen()));
-        game.receive_message(host_id, next_msg, schedule_message, Tick::default(), tunnel_finder);
+        game.receive_message(host_id, next_msg, schedule_message, TestTick::default(), tunnel_finder);
 
         // State should still be Done but mark_as_done was called
         assert!(matches!(game.state, State::Done));
@@ -3571,7 +3672,7 @@ mod tests {
         // Start game to get to a slide
         let tunnel_finder = |_: crate::watcher::Id| None::<MockTunnel>;
         let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
-        game.play(schedule_message, Tick::default(), tunnel_finder);
+        game.play(schedule_message, TestTick::default(), tunnel_finder);
 
         // Send alarm for wrong slide index - should be ignored
         let alarm = crate::AlarmMessage::MultipleChoice(crate::fuiz::multiple_choice::AlarmMessage {
@@ -3579,7 +3680,7 @@ mod tests {
             to: crate::fuiz::multiple_choice::Phase::Question,
         });
 
-        game.receive_alarm(&alarm, schedule_message, Tick::default(), tunnel_finder);
+        game.receive_alarm(&alarm, schedule_message, TestTick::default(), tunnel_finder);
 
         // State should not change (still in slide 0, not 999)
         assert!(matches!(game.state, State::Slide(_)));
@@ -3597,7 +3698,7 @@ mod tests {
         let tunnel_finder = |_: crate::watcher::Id| None::<MockTunnel>;
         let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
 
-        game.play(schedule_message, Tick::default(), tunnel_finder);
+        game.play(schedule_message, TestTick::default(), tunnel_finder);
         let stale_screen = game.current_host_screen();
 
         // First Next (matching the live screen) advances the phase.
@@ -3605,7 +3706,7 @@ mod tests {
             host_id,
             IncomingMessage::Host(IncomingHostMessage::Next(stale_screen)),
             schedule_message,
-            Tick::default(),
+            TestTick::default(),
             tunnel_finder,
         );
         let advanced_screen = game.current_host_screen();
@@ -3616,7 +3717,7 @@ mod tests {
             host_id,
             IncomingMessage::Host(IncomingHostMessage::Next(stale_screen)),
             schedule_message,
-            Tick::default(),
+            TestTick::default(),
             tunnel_finder,
         );
         assert_eq!(game.current_host_screen(), advanced_screen);
@@ -3635,7 +3736,7 @@ mod tests {
         let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
 
         // Playing a slide starts on the announcement (`Unstarted`), not the question.
-        game.play(schedule_message, Tick::default(), tunnel_finder);
+        game.play(schedule_message, TestTick::default(), tunnel_finder);
         assert!(matches!(
             game.current_host_screen(),
             HostScreen::Slide(SlidePosition::MultipleChoice {
@@ -3650,7 +3751,7 @@ mod tests {
             host_id,
             IncomingMessage::Host(IncomingHostMessage::Next(screen)),
             schedule_message,
-            Tick::default(),
+            TestTick::default(),
             tunnel_finder,
         );
         assert!(matches!(
@@ -3679,7 +3780,7 @@ mod tests {
         let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
 
         // Play should immediately go to Done state since no slides
-        game.play(schedule_message, Tick::default(), tunnel_finder);
+        game.play(schedule_message, TestTick::default(), tunnel_finder);
         assert!(matches!(game.state, State::Done));
     }
 
@@ -3817,19 +3918,25 @@ mod tests {
         };
 
         // Add players and assign names
-        assert!(game.add_unassigned(player1, Tick::default(), tunnel_finder).is_ok());
-        assert!(game.add_unassigned(player2, Tick::default(), tunnel_finder).is_ok());
-        assert!(game.assign_player_name(player1, "Player1", tunnel_finder).is_ok());
-        assert!(game.assign_player_name(player2, "Player2", tunnel_finder).is_ok());
+        assert!(game.add_unassigned(player1, TestTick::default(), tunnel_finder).is_ok());
+        assert!(game.add_unassigned(player2, TestTick::default(), tunnel_finder).is_ok());
+        assert!(
+            game.assign_player_name(player1, "Player1", test_now(), tunnel_finder)
+                .is_ok()
+        );
+        assert!(
+            game.assign_player_name(player2, "Player2", test_now(), tunnel_finder)
+                .is_ok()
+        );
 
         let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
 
         // First play call should transition to TeamDisplay
-        game.play(schedule_message, Tick::default(), tunnel_finder);
+        game.play(schedule_message, TestTick::default(), tunnel_finder);
         assert!(matches!(game.state, State::TeamDisplay));
 
         // Second play call should start the actual game
-        game.play(schedule_message, Tick::default(), tunnel_finder);
+        game.play(schedule_message, TestTick::default(), tunnel_finder);
         assert!(matches!(game.state, State::Slide(_)));
     }
 
@@ -3851,8 +3958,14 @@ mod tests {
         };
 
         // Add a player
-        assert!(game.add_unassigned(player_id, Tick::default(), tunnel_finder).is_ok());
-        assert!(game.assign_player_name(player_id, "TestPlayer", tunnel_finder).is_ok());
+        assert!(
+            game.add_unassigned(player_id, TestTick::default(), tunnel_finder)
+                .is_ok()
+        );
+        assert!(
+            game.assign_player_name(player_id, "TestPlayer", test_now(), tunnel_finder)
+                .is_ok()
+        );
 
         // Call announce_summary directly
         game.announce_summary(tunnel_finder);
@@ -3881,8 +3994,14 @@ mod tests {
         };
 
         // Add a player
-        assert!(game.add_unassigned(player_id, Tick::default(), tunnel_finder).is_ok());
-        assert!(game.assign_player_name(player_id, "TestPlayer", tunnel_finder).is_ok());
+        assert!(
+            game.add_unassigned(player_id, TestTick::default(), tunnel_finder)
+                .is_ok()
+        );
+        assert!(
+            game.assign_player_name(player_id, "TestPlayer", test_now(), tunnel_finder)
+                .is_ok()
+        );
 
         // Call announce_summary with no_leaderboard option
         game.announce_summary(tunnel_finder);
@@ -3945,15 +4064,15 @@ mod tests {
         let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
 
         // Start the game
-        game.play(schedule_message, Tick::default(), tunnel_finder);
+        game.play(schedule_message, TestTick::default(), tunnel_finder);
         assert!(matches!(game.state, State::Slide(_)));
 
         // Finish first slide - should go to second slide
-        game.finish_slide(schedule_message, Tick::default(), tunnel_finder);
+        game.finish_slide(schedule_message, TestTick::default(), tunnel_finder);
         assert!(matches!(game.state, State::Slide(_)));
 
         // Finish second slide - should be done
-        game.finish_slide(schedule_message, Tick::default(), tunnel_finder);
+        game.finish_slide(schedule_message, TestTick::default(), tunnel_finder);
         assert!(matches!(game.state, State::Done));
     }
 
@@ -4009,25 +4128,25 @@ mod tests {
         let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
 
         // Start the game
-        game.play(schedule_message, Tick::default(), tunnel_finder);
+        game.play(schedule_message, TestTick::default(), tunnel_finder);
         assert!(matches!(game.state, State::Slide(_)));
 
         // Finish first slide - should show leaderboard
-        game.finish_slide(schedule_message, Tick::default(), tunnel_finder);
+        game.finish_slide(schedule_message, TestTick::default(), tunnel_finder);
         assert!(matches!(game.state, State::Leaderboard(0)));
 
         // Send next from host - should advance to slide 1
         let next_msg = IncomingMessage::Host(IncomingHostMessage::Next(game.current_host_screen()));
-        game.receive_message(host_id, next_msg, schedule_message, Tick::default(), tunnel_finder);
+        game.receive_message(host_id, next_msg, schedule_message, TestTick::default(), tunnel_finder);
         assert!(matches!(game.state, State::Slide(_)));
 
         // Finish second slide - should show leaderboard again
-        game.finish_slide(schedule_message, Tick::default(), tunnel_finder);
+        game.finish_slide(schedule_message, TestTick::default(), tunnel_finder);
         assert!(matches!(game.state, State::Leaderboard(1)));
 
         // Send next from host - should be done (no more slides)
         let next_msg = IncomingMessage::Host(IncomingHostMessage::Next(game.current_host_screen()));
-        game.receive_message(host_id, next_msg, schedule_message, Tick::default(), tunnel_finder);
+        game.receive_message(host_id, next_msg, schedule_message, TestTick::default(), tunnel_finder);
         assert!(matches!(game.state, State::Done));
     }
 
@@ -4050,7 +4169,7 @@ mod tests {
 
         // Add unassigned player and lock the game
         assert!(
-            game.add_unassigned(unassigned_id, Tick::default(), tunnel_finder)
+            game.add_unassigned(unassigned_id, TestTick::default(), tunnel_finder)
                 .is_ok()
         );
         game.locked = true;
@@ -4063,7 +4182,7 @@ mod tests {
             unassigned_id,
             name_msg,
             schedule_message,
-            Tick::default(),
+            TestTick::default(),
             tunnel_finder,
         );
 
@@ -4094,7 +4213,7 @@ mod tests {
 
         // Add unassigned player
         assert!(
-            game.add_unassigned(unassigned_id, Tick::default(), tunnel_finder)
+            game.add_unassigned(unassigned_id, TestTick::default(), tunnel_finder)
                 .is_ok()
         );
 
@@ -4106,7 +4225,7 @@ mod tests {
             unassigned_id,
             name_msg,
             schedule_message,
-            Tick::default(),
+            TestTick::default(),
             tunnel_finder,
         );
 
@@ -4134,18 +4253,18 @@ mod tests {
         };
 
         // Add two unassigned players
-        assert!(game.add_unassigned(player1, Tick::default(), tunnel_finder).is_ok());
-        assert!(game.add_unassigned(player2, Tick::default(), tunnel_finder).is_ok());
+        assert!(game.add_unassigned(player1, TestTick::default(), tunnel_finder).is_ok());
+        assert!(game.add_unassigned(player2, TestTick::default(), tunnel_finder).is_ok());
 
         let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
 
         // First player takes a name
         let name_msg1 = IncomingMessage::Unassigned(IncomingUnassignedMessage::NameRequest("SameName".to_string()));
-        game.receive_message(player1, name_msg1, schedule_message, Tick::default(), tunnel_finder);
+        game.receive_message(player1, name_msg1, schedule_message, TestTick::default(), tunnel_finder);
 
         // Second player tries to take the same name - should get error message
         let name_msg2 = IncomingMessage::Unassigned(IncomingUnassignedMessage::NameRequest("SameName".to_string()));
-        game.receive_message(player2, name_msg2, schedule_message, Tick::default(), tunnel_finder);
+        game.receive_message(player2, name_msg2, schedule_message, TestTick::default(), tunnel_finder);
 
         // Second player should still be unassigned
         let watcher_value = game.watchers.get_watcher_value(player2);
@@ -4178,13 +4297,19 @@ mod tests {
         };
 
         // Add players
-        assert!(game.add_unassigned(player1, Tick::default(), tunnel_finder).is_ok());
-        assert!(game.add_unassigned(player2, Tick::default(), tunnel_finder).is_ok());
-        assert!(game.assign_player_name(player1, "Player1", tunnel_finder).is_ok());
-        assert!(game.assign_player_name(player2, "Player2", tunnel_finder).is_ok());
+        assert!(game.add_unassigned(player1, TestTick::default(), tunnel_finder).is_ok());
+        assert!(game.add_unassigned(player2, TestTick::default(), tunnel_finder).is_ok());
+        assert!(
+            game.assign_player_name(player1, "Player1", test_now(), tunnel_finder)
+                .is_ok()
+        );
+        assert!(
+            game.assign_player_name(player2, "Player2", test_now(), tunnel_finder)
+                .is_ok()
+        );
 
         // Should return teammate selection message for players in waiting screen with non-random teams
-        let state_msg = game.state_message(player1, crate::watcher::ValueKind::Player, tunnel_finder);
+        let state_msg = game.state_message(test_now(), player1, crate::watcher::ValueKind::Player, tunnel_finder);
         assert!(matches!(
             state_msg,
             crate::SyncMessage::Game(SyncMessage::TeammatePicker { .. })
@@ -4203,7 +4328,7 @@ mod tests {
 
         let tunnel_finder = |_: crate::watcher::Id| None::<MockTunnel>;
 
-        let state_msg = game.state_message(host_id, crate::watcher::ValueKind::Host, tunnel_finder);
+        let state_msg = game.state_message(test_now(), host_id, crate::watcher::ValueKind::Host, tunnel_finder);
         assert!(matches!(
             state_msg,
             crate::SyncMessage::Game(SyncMessage::Leaderboard { .. })
@@ -4223,7 +4348,12 @@ mod tests {
         let unassigned_id = crate::watcher::Id::new();
         let tunnel_finder = |_: crate::watcher::Id| None::<MockTunnel>;
 
-        let state_msg = game.state_message(unassigned_id, crate::watcher::ValueKind::Unassigned, tunnel_finder);
+        let state_msg = game.state_message(
+            test_now(),
+            unassigned_id,
+            crate::watcher::ValueKind::Unassigned,
+            tunnel_finder,
+        );
         assert!(matches!(
             state_msg,
             crate::SyncMessage::Game(SyncMessage::Leaderboard { .. })
@@ -4242,7 +4372,7 @@ mod tests {
 
         let tunnel_finder = |_: crate::watcher::Id| None::<MockTunnel>;
 
-        let state_msg = game.state_message(host_id, crate::watcher::ValueKind::Host, tunnel_finder);
+        let state_msg = game.state_message(test_now(), host_id, crate::watcher::ValueKind::Host, tunnel_finder);
         assert!(matches!(
             state_msg,
             crate::SyncMessage::Game(SyncMessage::Summary(SummaryMessage::Host { .. }))
@@ -4265,7 +4395,7 @@ mod tests {
         let player_id = crate::watcher::Id::new();
         let tunnel_finder = |_: crate::watcher::Id| None::<MockTunnel>;
 
-        let state_msg = game.state_message(player_id, crate::watcher::ValueKind::Player, tunnel_finder);
+        let state_msg = game.state_message(test_now(), player_id, crate::watcher::ValueKind::Player, tunnel_finder);
         // Should have None score when no_leaderboard is true
         if let crate::SyncMessage::Game(SyncMessage::Summary(SummaryMessage::Player { score, .. })) = state_msg {
             assert!(score.is_none());
@@ -4286,7 +4416,7 @@ mod tests {
 
         // A nonexistent watcher reports NotFound rather than silently no-opping.
         assert_eq!(
-            game.update_session(nonexistent_id, Tick::default(), tunnel_finder),
+            game.update_session(nonexistent_id, TestTick::default(), tunnel_finder),
             Reconnect::NotFound
         );
     }
@@ -4305,10 +4435,13 @@ mod tests {
         };
 
         // Add as unassigned first
-        assert!(game.add_unassigned(player_id, Tick::default(), tunnel_finder).is_ok());
+        assert!(
+            game.add_unassigned(player_id, TestTick::default(), tunnel_finder)
+                .is_ok()
+        );
 
         // Update with empty name - should not announce to others
-        game.update_player_with_name(player_id, "", tunnel_finder);
+        game.update_player_with_name(player_id, "", test_now(), tunnel_finder);
     }
 
     #[test]
@@ -4332,10 +4465,13 @@ mod tests {
         };
 
         // Add as unassigned first
-        assert!(game.add_unassigned(player_id, Tick::default(), tunnel_finder).is_ok());
+        assert!(
+            game.add_unassigned(player_id, TestTick::default(), tunnel_finder)
+                .is_ok()
+        );
 
         // Update with name - should not announce teammate selection messages for random assignment
-        game.update_player_with_name(player_id, "TestPlayer", tunnel_finder);
+        game.update_player_with_name(player_id, "TestPlayer", test_now(), tunnel_finder);
     }
 
     #[test]
@@ -4375,16 +4511,22 @@ mod tests {
         };
         let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
 
-        assert!(game.add_unassigned(player1, Tick::default(), tunnel_finder).is_ok());
-        assert!(game.add_unassigned(player2, Tick::default(), tunnel_finder).is_ok());
-        assert!(game.assign_player_name(player1, "Player1", tunnel_finder).is_ok());
-        assert!(game.assign_player_name(player2, "Player2", tunnel_finder).is_ok());
+        assert!(game.add_unassigned(player1, TestTick::default(), tunnel_finder).is_ok());
+        assert!(game.add_unassigned(player2, TestTick::default(), tunnel_finder).is_ok());
+        assert!(
+            game.assign_player_name(player1, "Player1", test_now(), tunnel_finder)
+                .is_ok()
+        );
+        assert!(
+            game.assign_player_name(player2, "Player2", test_now(), tunnel_finder)
+                .is_ok()
+        );
 
         game.receive_message(
             player1,
             IncomingMessage::Player(IncomingPlayerMessage::SearchTeammate("Player2".to_string())),
             schedule_message,
-            Tick::default(),
+            TestTick::default(),
             tunnel_finder,
         );
 
@@ -4481,10 +4623,16 @@ mod tests {
         };
 
         // Add players with names to test the actual filtering logic
-        assert!(game.add_unassigned(player1, Tick::default(), tunnel_finder).is_ok());
-        assert!(game.add_unassigned(player2, Tick::default(), tunnel_finder).is_ok());
-        assert!(game.assign_player_name(player1, "Player1", tunnel_finder).is_ok());
-        assert!(game.assign_player_name(player2, "Player2", tunnel_finder).is_ok());
+        assert!(game.add_unassigned(player1, TestTick::default(), tunnel_finder).is_ok());
+        assert!(game.add_unassigned(player2, TestTick::default(), tunnel_finder).is_ok());
+        assert!(
+            game.assign_player_name(player1, "Player1", test_now(), tunnel_finder)
+                .is_ok()
+        );
+        assert!(
+            game.assign_player_name(player2, "Player2", test_now(), tunnel_finder)
+                .is_ok()
+        );
 
         let names = game.waiting_screen_names(tunnel_finder);
         assert_eq!(names.len(), 2);
@@ -4506,8 +4654,14 @@ mod tests {
         };
 
         // Add a player
-        assert!(game.add_unassigned(player_id, Tick::default(), tunnel_finder).is_ok());
-        assert!(game.assign_player_name(player_id, "TestPlayer", tunnel_finder).is_ok());
+        assert!(
+            game.add_unassigned(player_id, TestTick::default(), tunnel_finder)
+                .is_ok()
+        );
+        assert!(
+            game.assign_player_name(player_id, "TestPlayer", test_now(), tunnel_finder)
+                .is_ok()
+        );
 
         // Test leaderboard_message function
         let leaderboard_msg = game.leaderboard_message();
@@ -4526,7 +4680,7 @@ mod tests {
         let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
 
         // Start the game to get to slide 0
-        game.play(schedule_message, Tick::default(), tunnel_finder);
+        game.play(schedule_message, TestTick::default(), tunnel_finder);
 
         // Send alarm for correct slide index
         let alarm = crate::AlarmMessage::MultipleChoice(crate::fuiz::multiple_choice::AlarmMessage {
@@ -4535,7 +4689,7 @@ mod tests {
         });
 
         // Should handle the alarm for the current slide
-        game.receive_alarm(&alarm, schedule_message, Tick::default(), tunnel_finder);
+        game.receive_alarm(&alarm, schedule_message, TestTick::default(), tunnel_finder);
     }
 
     #[test]
@@ -4555,7 +4709,7 @@ mod tests {
             to: crate::fuiz::multiple_choice::Phase::Question,
         });
 
-        game.receive_alarm(&alarm, schedule_message, Tick::default(), tunnel_finder);
+        game.receive_alarm(&alarm, schedule_message, TestTick::default(), tunnel_finder);
         // Should remain in WaitingScreen
         assert!(matches!(game.state, State::WaitingScreen));
     }
@@ -4572,10 +4726,10 @@ mod tests {
         let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
 
         // Start the game to get to slide state
-        game.play(schedule_message, Tick::default(), tunnel_finder);
+        game.play(schedule_message, TestTick::default(), tunnel_finder);
 
         // Test state message for slide state
-        let state_msg = game.state_message(player_id, crate::watcher::ValueKind::Player, tunnel_finder);
+        let state_msg = game.state_message(test_now(), player_id, crate::watcher::ValueKind::Player, tunnel_finder);
         // The message will be one of the slide-specific sync messages (MultipleChoice, TypeAnswer, or Order)
         assert!(matches!(
             state_msg,
@@ -4597,12 +4751,18 @@ mod tests {
         };
 
         // Add player
-        assert!(game.add_unassigned(player_id, Tick::default(), tunnel_finder).is_ok());
-        assert!(game.assign_player_name(player_id, "TestPlayer", tunnel_finder).is_ok());
+        assert!(
+            game.add_unassigned(player_id, TestTick::default(), tunnel_finder)
+                .is_ok()
+        );
+        assert!(
+            game.assign_player_name(player_id, "TestPlayer", test_now(), tunnel_finder)
+                .is_ok()
+        );
 
         // Update session for individual player (no teams)
         assert_eq!(
-            game.update_session(player_id, Tick::default(), tunnel_finder),
+            game.update_session(player_id, TestTick::default(), tunnel_finder),
             Reconnect::Reclaimed
         );
     }
@@ -4625,8 +4785,14 @@ mod tests {
         };
 
         // Add a player
-        assert!(game.add_unassigned(player_id, Tick::default(), tunnel_finder).is_ok());
-        assert!(game.assign_player_name(player_id, "TestPlayer", tunnel_finder).is_ok());
+        assert!(
+            game.add_unassigned(player_id, TestTick::default(), tunnel_finder)
+                .is_ok()
+        );
+        assert!(
+            game.assign_player_name(player_id, "TestPlayer", test_now(), tunnel_finder)
+                .is_ok()
+        );
 
         // Mark as done - should remove all watchers
         game.mark_as_done(tunnel_finder);
@@ -4656,7 +4822,7 @@ mod tests {
 
         // Add unassigned - should prompt for name choice
         assert!(
-            game.add_unassigned(unassigned_id, Tick::default(), tunnel_finder)
+            game.add_unassigned(unassigned_id, TestTick::default(), tunnel_finder)
                 .is_ok()
         );
 
@@ -4679,10 +4845,13 @@ mod tests {
         };
 
         // Add unassigned player
-        assert!(game.add_unassigned(player_id, Tick::default(), tunnel_finder).is_ok());
+        assert!(
+            game.add_unassigned(player_id, TestTick::default(), tunnel_finder)
+                .is_ok()
+        );
 
         // Try to assign an invalid name (empty string might be invalid depending on validation)
-        let result = game.assign_player_name(player_id, "", tunnel_finder);
+        let result = game.assign_player_name(player_id, "", test_now(), tunnel_finder);
         // The result depends on the names module validation logic
         // This test exercises the error path if empty names are invalid
         if result.is_err() {
@@ -4764,19 +4933,19 @@ mod tests {
         let mut game = Game::new(two_question_fuiz(), options, host_id, &test_settings());
         let tunnel_finder = |_: Id| None::<MockTunnel>;
 
-        game.play(|_, _| {}, Tick::default(), tunnel_finder);
+        game.play(|_, _| {}, TestTick::default(), tunnel_finder);
         while let State::Slide(current_slide) = &game.state
             && !current_slide.state.in_last_phase()
         {
             scheduled.take();
             let next = IncomingMessage::Host(IncomingHostMessage::Next(game.current_host_screen()));
-            game.receive_message(host_id, next, scheduled.sink(), Tick::default(), tunnel_finder);
+            game.receive_message(host_id, next, scheduled.sink(), TestTick::default(), tunnel_finder);
         }
         (game, host_id)
     }
 
     fn fire(game: &mut Game, (alarm, _): &(crate::AlarmMessage, Duration), scheduled: &Scheduled) {
-        game.receive_alarm(alarm, scheduled.sink(), Tick::default(), |_: Id| None::<MockTunnel>);
+        game.receive_alarm(alarm, scheduled.sink(), TestTick::default(), |_: Id| None::<MockTunnel>);
     }
 
     fn send_host(game: &mut Game, host_id: Id, message: IncomingHostMessage, scheduled: &Scheduled) {
@@ -4784,7 +4953,7 @@ mod tests {
             host_id,
             IncomingMessage::Host(message),
             scheduled.sink(),
-            Tick::default(),
+            TestTick::default(),
             |_: Id| None::<MockTunnel>,
         );
     }
@@ -4905,7 +5074,7 @@ mod tests {
         let (mut game, host_id) = game_on_first_results(options, &scheduled);
         scheduled.take_auto_advance();
 
-        let status = game.auto_advance_status();
+        let status = game.auto_advance_status(test_now());
         assert!(status.running);
         let next = status.next.expect("the results screen is counting down");
         assert_eq!(next.screen, game.current_host_screen());
@@ -4918,19 +5087,19 @@ mod tests {
             host_id,
             IncomingMessage::Host(IncomingHostMessage::AutoAdvance(false)),
             scheduled.sink(),
-            Tick::default(),
+            TestTick::default(),
             host_tunnel,
         );
         let messages = tunnel.messages.lock().unwrap().clone();
         assert_eq!(messages, [r#"{"Game":{"AutoAdvance":{"running":false,"next":null}}}"#]);
-        assert!(game.auto_advance_status().next.is_none());
+        assert!(game.auto_advance_status(test_now()).next.is_none());
 
         // Back on, the countdown starts over and the host is told.
         game.receive_message(
             host_id,
             IncomingMessage::Host(IncomingHostMessage::AutoAdvance(true)),
             scheduled.sink(),
-            Tick::default(),
+            TestTick::default(),
             host_tunnel,
         );
         scheduled.take_auto_advance();

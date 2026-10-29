@@ -14,6 +14,7 @@ use super::{
 };
 use crate::fuiz::common::QuestionReceiveMessage;
 use crate::tick::Tick;
+use crate::time::Timestamp;
 use crate::{
     AlarmMessage, SyncMessage,
     leaderboard::Leaderboard,
@@ -227,9 +228,6 @@ pub enum SlideAction<S: ScheduleMessageFn> {
     Next {
         /// Function to schedule timed alarm messages, returned for further scheduling
         schedule_message: S,
-        /// The tick the triggering message was handled under, carried through so
-        /// the slide the game advances into stamps its state from the same reading.
-        tick: Tick,
     },
     /// Stay on the current slide, potentially changing its state
     Stay,
@@ -327,7 +325,7 @@ impl SlideState {
         team_manager: Option<&TeamManager<crate::names::NameStyle>>,
         watchers: &Watchers,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         index: usize,
         count: usize,
@@ -401,7 +399,7 @@ impl SlideState {
         watchers: &Watchers,
         team_manager: Option<&TeamManager<crate::names::NameStyle>>,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         watcher_id: Id,
         tunnel_finder: F,
         message: IncomingMessage,
@@ -430,7 +428,7 @@ impl SlideState {
         watchers: &Watchers,
         team_manager: Option<&TeamManager<crate::names::NameStyle>>,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         index: usize,
         count: usize,
@@ -467,6 +465,7 @@ impl SlideState {
     /// A `SyncMessage` containing the current slide state information
     pub fn state_message<F: TunnelFinder>(
         &self,
+        now: Timestamp,
         watcher_id: Id,
         watcher_kind: ValueKind,
         team_manager: Option<&TeamManager<crate::names::NameStyle>>,
@@ -476,6 +475,7 @@ impl SlideState {
     ) -> SyncMessage<'_> {
         match self {
             Self::MultipleChoice(s) => SyncMessage::MultipleChoice(s.state_message(
+                now,
                 watcher_id,
                 watcher_kind,
                 team_manager,
@@ -483,15 +483,15 @@ impl SlideState {
                 index,
                 count,
             )),
-            Self::TypeAnswer(s) => SyncMessage::TypeAnswer(s.state_message(index, count)),
-            Self::Order(s) => SyncMessage::Order(s.state_message(index, count)),
-            Self::Slider(s) => SyncMessage::Slider(s.state_message(index, count)),
-            Self::Scale(s) => SyncMessage::Scale(s.state_message(index, count)),
-            Self::Poll(s) => SyncMessage::Poll(s.state_message(index, count)),
-            Self::Pin(s) => SyncMessage::Pin(s.state_message(watcher_kind, index, count)),
-            Self::FreeText(s) => SyncMessage::FreeText(s.state_message(watcher_kind, index, count)),
-            Self::Brainstorm(s) => SyncMessage::Brainstorm(s.state_message(index, count)),
-            Self::InfoSlide(s) => SyncMessage::InfoSlide(s.state_message(index, count)),
+            Self::TypeAnswer(s) => SyncMessage::TypeAnswer(s.state_message(now, index, count)),
+            Self::Order(s) => SyncMessage::Order(s.state_message(now, index, count)),
+            Self::Slider(s) => SyncMessage::Slider(s.state_message(now, index, count)),
+            Self::Scale(s) => SyncMessage::Scale(s.state_message(now, index, count)),
+            Self::Poll(s) => SyncMessage::Poll(s.state_message(now, index, count)),
+            Self::Pin(s) => SyncMessage::Pin(s.state_message(now, watcher_kind, index, count)),
+            Self::FreeText(s) => SyncMessage::FreeText(s.state_message(now, watcher_kind, index, count)),
+            Self::Brainstorm(s) => SyncMessage::Brainstorm(s.state_message(now, index, count)),
+            Self::InfoSlide(s) => SyncMessage::InfoSlide(s.state_message(now, index, count)),
         }
     }
 
@@ -521,7 +521,7 @@ impl SlideState {
         watchers: &Watchers,
         team_manager: Option<&TeamManager<crate::names::NameStyle>>,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         message: &AlarmMessage,
         index: usize,
@@ -602,6 +602,8 @@ impl SlideState {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+    use crate::tick::testing::TestTick;
+    use crate::time::test_now;
     use crate::{
         game::{IncomingHostMessage, IncomingMessage},
         leaderboard::Leaderboard,
@@ -733,7 +735,15 @@ mod tests {
             schedule_called = true;
         };
 
-        state.play(None, &watchers, schedule_message, Tick::default(), tunnel_finder, 0, 1);
+        state.play(
+            None,
+            &watchers,
+            schedule_message,
+            TestTick::default(),
+            tunnel_finder,
+            0,
+            1,
+        );
 
         // Verify play was called successfully (schedule message was triggered)
         assert!(schedule_called);
@@ -750,7 +760,15 @@ mod tests {
             schedule_called = true;
         };
 
-        state.play(None, &watchers, schedule_message, Tick::default(), tunnel_finder, 0, 1);
+        state.play(
+            None,
+            &watchers,
+            schedule_message,
+            TestTick::default(),
+            tunnel_finder,
+            0,
+            1,
+        );
 
         // Verify play was called successfully (schedule message was triggered)
         assert!(schedule_called);
@@ -767,7 +785,15 @@ mod tests {
             schedule_called = true;
         };
 
-        state.play(None, &watchers, schedule_message, Tick::default(), tunnel_finder, 0, 1);
+        state.play(
+            None,
+            &watchers,
+            schedule_message,
+            TestTick::default(),
+            tunnel_finder,
+            0,
+            1,
+        );
 
         // Verify play was called successfully (schedule message was triggered)
         assert!(schedule_called);
@@ -788,7 +814,7 @@ mod tests {
             &watchers,
             None,
             schedule_message,
-            Tick::default(),
+            TestTick::default(),
             Id::new(),
             tunnel_finder,
             message,
@@ -815,7 +841,7 @@ mod tests {
             &watchers,
             None,
             schedule_message,
-            Tick::default(),
+            TestTick::default(),
             Id::new(),
             tunnel_finder,
             message,
@@ -842,7 +868,7 @@ mod tests {
             &watchers,
             None,
             schedule_message,
-            Tick::default(),
+            TestTick::default(),
             Id::new(),
             tunnel_finder,
             message,
@@ -860,7 +886,7 @@ mod tests {
         let state = mc_config.to_state();
         let tunnel_finder = create_mock_tunnel_finder();
 
-        let message = state.state_message(Id::new(), ValueKind::Player, None, tunnel_finder, 0, 1);
+        let message = state.state_message(test_now(), Id::new(), ValueKind::Player, None, tunnel_finder, 0, 1);
 
         match message {
             SyncMessage::MultipleChoice(_) => {}
@@ -874,7 +900,7 @@ mod tests {
         let state = ta_config.to_state();
         let tunnel_finder = create_mock_tunnel_finder();
 
-        let message = state.state_message(Id::new(), ValueKind::Player, None, tunnel_finder, 0, 1);
+        let message = state.state_message(test_now(), Id::new(), ValueKind::Player, None, tunnel_finder, 0, 1);
 
         match message {
             SyncMessage::TypeAnswer(_) => {}
@@ -888,7 +914,7 @@ mod tests {
         let state = order_config.to_state();
         let tunnel_finder = create_mock_tunnel_finder();
 
-        let message = state.state_message(Id::new(), ValueKind::Player, None, tunnel_finder, 0, 1);
+        let message = state.state_message(test_now(), Id::new(), ValueKind::Player, None, tunnel_finder, 0, 1);
 
         match message {
             SyncMessage::Order(_) => {}
@@ -956,7 +982,7 @@ mod tests {
             &watchers,
             None,
             &mut schedule_message,
-            Tick::default(),
+            TestTick::default(),
             tunnel_finder,
             &alarm_message,
             0,
@@ -984,7 +1010,7 @@ mod tests {
             &watchers,
             None,
             &mut schedule_message,
-            Tick::default(),
+            TestTick::default(),
             tunnel_finder,
             &alarm_message,
             0,
@@ -1012,7 +1038,7 @@ mod tests {
             &watchers,
             None,
             &mut schedule_message,
-            Tick::default(),
+            TestTick::default(),
             tunnel_finder,
             &alarm_message,
             0,
@@ -1202,7 +1228,7 @@ mod tests {
         for (config, is_expected_kind) in checks {
             let state = config.to_state();
             let matched = {
-                let message = state.state_message(Id::new(), ValueKind::Player, None, &tunnel_finder, 0, 1);
+                let message = state.state_message(test_now(), Id::new(), ValueKind::Player, None, &tunnel_finder, 0, 1);
                 is_expected_kind(&message)
             };
             assert!(matched, "unexpected sync message for {config:?}");
@@ -1219,7 +1245,7 @@ mod tests {
                 None,
                 &watchers,
                 |_msg: AlarmMessage, _duration: std::time::Duration| scheduled += 1,
-                Tick::default(),
+                TestTick::default(),
                 create_mock_tunnel_finder(),
                 0,
                 1,

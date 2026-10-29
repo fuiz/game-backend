@@ -1138,7 +1138,6 @@ dependencies = [
  "serde_with",
  "thiserror",
  "uuid",
- "web-time",
 ]
 
 [[package]]
@@ -1147,8 +1146,10 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "ciborium",
+ "fastrand",
  "fuiz",
  "garde 0.23.0",
+ "getrandom 0.4.3",
  "rustc-hash 2.1.3",
  "serde",
  "serde-wasm-bindgen",
@@ -1175,6 +1176,7 @@ dependencies = [
  "futures-util",
  "garde 0.23.0",
  "garde-actix-web",
+ "getrandom 0.4.3",
  "log",
  "parking_lot",
  "pretty_env_logger",
@@ -3180,17 +3182,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "88261b9deccee56594c11a3460c462c41f58d148598fe70ad77070126a68aba4"
 dependencies = [
  "js-sys",
- "wasm-bindgen",
-]
-
-[[package]]
-name = "web-time"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
-dependencies = [
- "js-sys",
- "serde",
  "wasm-bindgen",
 ]
 

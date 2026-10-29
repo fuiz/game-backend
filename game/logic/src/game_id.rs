@@ -23,19 +23,17 @@ const MAX_VALUE: u16 = 0o100_000;
 pub struct GameId(u16);
 
 impl GameId {
-    /// Creates a new random game ID
+    /// Creates a new random game ID, drawn from the caller's generator.
     ///
     /// The ID is generated within the valid range to ensure it displays
     /// as a 5-digit octal number for easy communication.
-    pub fn new() -> Self {
-        Self(fastrand::u16(MIN_VALUE..MAX_VALUE))
-    }
-}
-
-impl Default for GameId {
-    /// Creates a new random game ID (same as `new()`)
-    fn default() -> Self {
-        Self::new()
+    ///
+    /// # Panics
+    ///
+    /// Panics if `rng` returns an index outside the range it was asked for.
+    pub fn new(rng: &mut impl crate::tick::Rng) -> Self {
+        let offset = rng.usize(0..usize::from(MAX_VALUE - MIN_VALUE));
+        Self(MIN_VALUE + u16::try_from(offset).expect("offset is below the id range's width"))
     }
 }
 
@@ -113,11 +111,12 @@ impl Enum for GameId {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+    use crate::tick::testing::TestRng;
 
     #[test]
     fn test_game_id_new_in_range() {
         for _ in 0..100 {
-            let id = GameId::new();
+            let id = GameId::new(&mut TestRng::new());
             assert!(id.0 >= MIN_VALUE);
             assert!(id.0 < MAX_VALUE);
         }
@@ -162,13 +161,6 @@ mod tests {
 
         let deserialized: GameId = serde_json::from_str(&serialized).unwrap();
         assert_eq!(deserialized, id);
-    }
-
-    #[test]
-    fn test_game_id_default() {
-        let id = GameId::default();
-        assert!(id.0 >= MIN_VALUE);
-        assert!(id.0 < MAX_VALUE);
     }
 
     #[test]

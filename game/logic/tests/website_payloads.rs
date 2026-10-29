@@ -6,7 +6,10 @@
 //! sides ever drift apart, this test is where it shows up rather than in a
 //! classroom.
 
-use fuiz::tick::Tick;
+mod common;
+
+use common::SampledTick;
+
 use fuiz::{
     AlarmMessage, SyncMessage, UpdateMessage,
     fuiz::{
@@ -148,7 +151,7 @@ fn host_screen(game: &Game) -> HostScreen {
 /// the host itself, so the caller has to keep hold of that id to drive it.
 fn new_game() -> (Game, Id, RecordingTunnel) {
     let tunnel = RecordingTunnel::default();
-    let host = Id::new();
+    let host = common::new_id();
     let game = Game::new(website_config(), Options::default(), host, &Settings::default());
     (game, host, tunnel)
 }
@@ -159,14 +162,14 @@ fn join_player<F>(game: &mut Game, name: &str, finder: F) -> Id
 where
     F: fuiz::session::TunnelFinder,
 {
-    let player = Id::new();
-    game.add_unassigned(player, Tick::default(), &finder)
+    let player = common::new_id();
+    game.add_unassigned(player, SampledTick::sample(), &finder)
         .expect("under capacity");
     game.receive_message(
         player,
         IncomingMessage::Unassigned(fuiz::game::IncomingUnassignedMessage::NameRequest(name.to_string())),
         |_: AlarmMessage, _: std::time::Duration| {},
-        Tick::default(),
+        SampledTick::sample(),
         &finder,
     );
     player
@@ -194,7 +197,7 @@ fn every_picker_payload_can_be_played_to_the_summary() {
     };
 
     let mut schedule = |_: AlarmMessage, _: std::time::Duration| {};
-    game.play(&mut schedule, Tick::default(), &finder);
+    game.play(&mut schedule, SampledTick::sample(), &finder);
 
     // Advancing repeatedly must eventually finish rather than stall on a slide.
     // Every phase of every slide gets its own press, so the bound is generous.
@@ -207,7 +210,7 @@ fn every_picker_payload_can_be_played_to_the_summary() {
             host,
             IncomingMessage::Host(IncomingHostMessage::Next(screen)),
             &mut schedule,
-            Tick::default(),
+            SampledTick::sample(),
             &finder,
         );
     }
@@ -236,7 +239,7 @@ fn every_answer_shape_is_safe_on_every_slide() {
     let player = join_player(&mut game, "Tester", &finder);
 
     let mut schedule = |_: AlarmMessage, _: std::time::Duration| {};
-    game.play(&mut schedule, Tick::default(), &finder);
+    game.play(&mut schedule, SampledTick::sample(), &finder);
 
     for _ in 0..(PICKER_ENTRIES * 10) {
         if matches!(game.state, State::Done) {
@@ -260,7 +263,7 @@ fn every_answer_shape_is_safe_on_every_slide() {
                 player,
                 IncomingMessage::Player(message),
                 &mut schedule,
-                Tick::default(),
+                SampledTick::sample(),
                 &finder,
             );
         }
@@ -270,7 +273,7 @@ fn every_answer_shape_is_safe_on_every_slide() {
             host,
             IncomingMessage::Host(IncomingHostMessage::Next(screen)),
             &mut schedule,
-            Tick::default(),
+            SampledTick::sample(),
             &finder,
         );
     }
@@ -292,14 +295,14 @@ fn a_stale_next_is_ignored() {
     };
 
     let mut schedule = |_: AlarmMessage, _: std::time::Duration| {};
-    game.play(&mut schedule, Tick::default(), &finder);
+    game.play(&mut schedule, SampledTick::sample(), &finder);
 
     let first = host_screen(&game);
     game.receive_message(
         host,
         IncomingMessage::Host(IncomingHostMessage::Next(first)),
         &mut schedule,
-        Tick::default(),
+        SampledTick::sample(),
         &finder,
     );
     let after_one = host_screen(&game);
@@ -309,7 +312,7 @@ fn a_stale_next_is_ignored() {
         host,
         IncomingMessage::Host(IncomingHostMessage::Next(first)),
         &mut schedule,
-        Tick::default(),
+        SampledTick::sample(),
         &finder,
     );
     assert_eq!(
@@ -330,7 +333,7 @@ fn opinion_and_info_slides_skip_the_leaderboard() {
     };
 
     let mut schedule = |_: AlarmMessage, _: std::time::Duration| {};
-    game.play(&mut schedule, Tick::default(), &finder);
+    game.play(&mut schedule, SampledTick::sample(), &finder);
 
     // Which slide each leaderboard screen followed.
     let mut leaderboards_after = Vec::new();
@@ -346,7 +349,7 @@ fn opinion_and_info_slides_skip_the_leaderboard() {
             host,
             IncomingMessage::Host(IncomingHostMessage::Next(screen)),
             &mut schedule,
-            Tick::default(),
+            SampledTick::sample(),
             &finder,
         );
     }
@@ -373,14 +376,14 @@ fn a_rejoining_player_gets_a_sync_message_for_every_slide() {
     let player = join_player(&mut game, "Tester", &finder);
 
     let mut schedule = |_: AlarmMessage, _: std::time::Duration| {};
-    game.play(&mut schedule, Tick::default(), &finder);
+    game.play(&mut schedule, SampledTick::sample(), &finder);
 
     let mut visited = Vec::new();
     for _ in 0..(PICKER_ENTRIES * 10) {
         if matches!(game.state, State::Done) {
             break;
         }
-        let sync = game.state_message(player, ValueKind::Player, &finder);
+        let sync = game.state_message(common::now(), player, ValueKind::Player, &finder);
         let json = serde_json::to_string(&sync).expect("sync serializes");
         assert_ne!(json, "");
         if let State::Slide(current) = &game.state {
@@ -392,7 +395,7 @@ fn a_rejoining_player_gets_a_sync_message_for_every_slide() {
             host,
             IncomingMessage::Host(IncomingHostMessage::Next(screen)),
             &mut schedule,
-            Tick::default(),
+            SampledTick::sample(),
             &finder,
         );
     }

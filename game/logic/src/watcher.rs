@@ -33,27 +33,26 @@ use super::{
 pub struct Id(Uuid);
 
 impl Id {
-    /// Creates a new random participant ID
-    pub fn new() -> Self {
-        Self(Uuid::new_v4())
-    }
-
-    /// Creates a participant ID from a seeded generator, so ids minted while
-    /// handling a logged message come out the same on replay. Shaped like a
-    /// v4 UUID; drawn from `rng` rather than the global generator.
-    pub fn from_rng(rng: &mut fastrand::Rng) -> Self {
+    /// Mints a participant ID from `rng`, shaped like a v4 UUID.
+    ///
+    /// The only way game logic creates one. A message handler passes its
+    /// tick's generator, so a replay mints the same id. A server minting an
+    /// id it hands to a client, which then proves who the client is, passes
+    /// a cryptographically secure generator instead.
+    pub fn from_rng(rng: &mut impl crate::tick::Rng) -> Self {
         let mut bytes = [0u8; 16];
         rng.fill(&mut bytes);
         bytes[6] = (bytes[6] & 0x0f) | 0x40;
         bytes[8] = (bytes[8] & 0x3f) | 0x80;
         Self(Uuid::from_bytes(bytes))
     }
-}
 
-impl Default for Id {
-    /// Creates a new random participant ID (same as `new()`)
-    fn default() -> Self {
-        Self::new()
+    /// A fresh random ID, for tests. Deliberately not `Default`: outside
+    /// tests, an id comes only from a generator someone chose.
+    #[cfg(test)]
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Self::from_rng(&mut crate::tick::testing::TestRng::new())
     }
 }
 
@@ -153,7 +152,21 @@ pub enum PlayerValue {
 #[derive(Deserialize)]
 struct WatchersSerde {
     mapping: FxHashMap<Id, Value>,
+    /// Live watchers in insertion order. `None` when the snapshot doesn't say
+    /// who is live, in which case every known watcher is taken as live.
+    #[serde(default)]
+    live: Option<Vec<Id>>,
     max_player_count: usize,
+}
+
+/// Writes the reverse mapping as a flat list of live ids. Each id's kind is
+/// already in `mapping`, so the list alone is enough to rebuild it.
+#[cfg(feature = "serializable")]
+fn serialize_live<S: serde::Serializer>(
+    reverse_mapping: &EnumMap<ValueKind, FxLinkedHashSet<Id>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(reverse_mapping.values().flatten())
 }
 
 /// Manages all participants (watchers) in a game session
@@ -170,8 +183,9 @@ pub struct Watchers {
     /// Reverse mapping organized by participant type for efficient filtering.
     /// Uses `LinkedHashSet` so iteration follows insertion order (letting the
     /// waiting screen surface the most recently joined players) while keeping
-    /// O(1) insertion and removal.
-    #[cfg_attr(feature = "serializable", serde(skip_serializing))]
+    /// O(1) insertion and removal. Holds only live watchers: one who left
+    /// stays in `mapping` so they can reconnect, but drops out of here.
+    #[cfg_attr(feature = "serializable", serde(rename = "live", serialize_with = "serialize_live"))]
     reverse_mapping: EnumMap<ValueKind, FxLinkedHashSet<Id>>,
 
     /// Maximum number of players allowed in a single game session
@@ -182,16 +196,29 @@ pub struct Watchers {
 impl From<WatchersSerde> for Watchers {
     /// Reconstructs the Watchers struct from serialized data
     ///
-    /// This rebuilds the reverse mapping from the primary mapping,
-    /// which is necessary since the reverse mapping is not serialized.
+    /// Rebuilds the reverse mapping from the stored live ids, looking each
+    /// one's kind up in the primary mapping. Without them every known watcher
+    /// is taken as live.
     fn from(serde: WatchersSerde) -> Self {
         let WatchersSerde {
             mapping,
+            live,
             max_player_count,
         } = serde;
         let mut reverse_mapping: EnumMap<ValueKind, FxLinkedHashSet<Id>> = EnumMap::default();
-        for (id, value) in &mapping {
-            reverse_mapping[value.kind()].insert(*id);
+        match live {
+            Some(live) => {
+                for id in live {
+                    if let Some(value) = mapping.get(&id) {
+                        reverse_mapping[value.kind()].insert(id);
+                    }
+                }
+            }
+            None => {
+                for (id, value) in &mapping {
+                    reverse_mapping[value.kind()].insert(*id);
+                }
+            }
         }
         Self {
             mapping,
@@ -630,12 +657,16 @@ mod tests {
     }
 
     #[test]
-    fn test_id_default() {
-        let id1 = Id::default();
-        let id2 = Id::default();
+    fn test_id_from_rng_is_a_v4_uuid_fixed_by_its_seed() {
+        use crate::tick::testing::TestRng;
 
-        // Default should create different IDs
-        assert_ne!(id1, id2);
+        let id = Id::from_rng(&mut TestRng::seeded(7));
+        assert_eq!(id.0.get_version_num(), 4);
+        assert_eq!(id.0.get_variant(), uuid::Variant::RFC4122);
+
+        // A replay hands the handler the same seed, so it must mint the same id.
+        assert_eq!(id, Id::from_rng(&mut TestRng::seeded(7)));
+        assert_ne!(id, Id::from_rng(&mut TestRng::seeded(8)));
     }
 
     #[test]

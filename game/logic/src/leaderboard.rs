@@ -98,18 +98,17 @@ impl From<LeaderboardSerde> for Leaderboard {
             })
             .collect::<FxHashMap<_, _>>();
 
+        // Same order as `add_scores`: highest first, ties by id.
         let scores_descending = total_score_mapping
             .iter()
-            .sorted_by_key(|(_, points)| *points)
-            .rev()
             .map(|(id, points)| (*id, *points))
+            .sorted_by_key(|(id, points)| (std::cmp::Reverse(*points), *id))
             .collect_vec();
 
         let previous_scores_descending = previous_total_score_mapping
             .iter()
-            .sorted_by_key(|(_, points)| *points)
-            .rev()
             .map(|(id, points)| (*id, *points))
+            .sorted_by_key(|(id, points)| (std::cmp::Reverse(*points), *id))
             .collect_vec();
 
         let score_and_position = scores_descending
@@ -172,7 +171,9 @@ impl Leaderboard {
             .iter()
             .map(|(id, (points, _))| (*id, *points))
             .collect();
-        scores_descending.sort_by_key(|(_, points)| std::cmp::Reverse(*points));
+        // Ties go by id rather than map order, so a leaderboard rebuilt from a
+        // snapshot ranks them the same way.
+        scores_descending.sort_by_key(|(id, points)| (std::cmp::Reverse(*points), *id));
 
         for (position, (id, _)) in scores_descending.iter().enumerate() {
             if let Some(slot) = self.score_and_position.get_mut(id) {

@@ -7,7 +7,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use worker::*;
 
-use fuiz::tick::Tick;
+use crate::tick::{SampledTick, SecureRng};
 use fuiz::wal::Event;
 use fuiz::{
     game,
@@ -102,7 +102,7 @@ impl Game {
     /// object makes is one a replay can make again. Returns `None` when there
     /// is no game to apply it to, otherwise whether the watcher was admitted.
     async fn record(&self, event: Event) -> Result<Option<std::result::Result<(), watcher::Error>>> {
-        let tick = Tick::sample();
+        let tick = SampledTick::sample();
         let mut scheduled = None;
 
         let Some(admission) = self.with_mut_game(|game| {
@@ -279,7 +279,7 @@ impl DurableObject for Game {
         if req.url()?.path().starts_with("/add") {
             let game_request = req.json::<GameRequest>().await?;
 
-            let host_id = watcher::Id::new();
+            let host_id = watcher::Id::from_rng(&mut SecureRng);
 
             let settings = fuiz::settings::Settings::default();
             self.game.replace(Some(fuiz::game::Game::new(
@@ -322,7 +322,7 @@ impl DurableObject for Game {
             .path_segments()
             .and_then(|mut ps| ps.next_back())
             .and_then(|s| watcher::Id::from_str(s).clone().ok())
-            .unwrap_or(watcher::Id::new());
+            .unwrap_or_else(|| watcher::Id::from_rng(&mut SecureRng));
 
         close_connections_with_tag(&self.state, &claimed_id);
         self.state
@@ -404,7 +404,7 @@ impl DurableObject for Game {
                     let session = WebSocketTunnel(ws);
                     self.admit(Event::Rejoined(id), &session).await?;
                 } else {
-                    let new_id = watcher::Id::new();
+                    let new_id = watcher::Id::from_rng(&mut SecureRng);
 
                     ws.serialize_attachment(new_id)?;
 

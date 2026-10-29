@@ -281,6 +281,18 @@ impl State {
             .map(String::as_str)
             .collect_vec()
     }
+
+    /// Each distinct answer given and how many gave it, most common first and
+    /// ties in text order, so every message about the slide lists them alike.
+    fn results(&self) -> Vec<(&str, usize)> {
+        self.user_answers
+            .values()
+            .map(|(answer, _)| answer.as_str())
+            .counts()
+            .into_iter()
+            .sorted_by_key(|(answer, count)| (std::cmp::Reverse(*count), *answer))
+            .collect_vec()
+    }
 }
 
 impl_slide_core!(State, Phase);
@@ -337,13 +349,7 @@ impl AnswerHandler<String> for State {
             watchers.announce(
                 &UpdateMessage::AnswersResults {
                     answers: self.shown_answers(),
-                    results: self
-                        .user_answers
-                        .values()
-                        .map(|(a, _)| a.as_str())
-                        .counts()
-                        .into_iter()
-                        .collect_vec(),
+                    results: self.results(),
                     case_sensitive: self.config.case_sensitive,
                 }
                 .into(),
@@ -360,7 +366,7 @@ impl PhasedSlide<String> for State {
         _team_manager: Option<&TeamManager<crate::names::NameStyle>>,
         watchers: &Watchers,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         index: usize,
         count: usize,
@@ -462,7 +468,7 @@ impl State {
         &mut self,
         watchers: &Watchers,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         index: usize,
         count: usize,
@@ -505,7 +511,7 @@ impl State {
         &mut self,
         watchers: &Watchers,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         index: usize,
         count: usize,
@@ -524,7 +530,7 @@ impl State {
 
     /// Synchronization message for a newly connected watcher, derived from the
     /// current phase.
-    pub fn state_message(&self, index: usize, count: usize) -> SyncMessage<'_> {
+    pub fn state_message(&self, now: Timestamp, index: usize, count: usize) -> SyncMessage<'_> {
         match self.state() {
             Phase::Unstarted => SyncMessage::SlideAnnouncement {
                 index,
@@ -540,7 +546,7 @@ impl State {
                 duration: self
                     .config
                     .introduce_question
-                    .map(|duration| duration.saturating_sub(self.elapsed())),
+                    .map(|duration| duration.saturating_sub(self.elapsed(now))),
                 accept_answers: false,
             },
             Phase::Answers => SyncMessage::QuestionAnnouncement {
@@ -551,7 +557,7 @@ impl State {
                 duration: self
                     .config
                     .time_limit
-                    .map(|duration| duration.saturating_sub(self.elapsed())),
+                    .map(|duration| duration.saturating_sub(self.elapsed(now))),
                 accept_answers: true,
             },
             Phase::AnswersResults => SyncMessage::AnswersResults {
@@ -560,13 +566,7 @@ impl State {
                 question: &self.config.title,
                 media: self.config.media.as_ref(),
                 answers: self.shown_answers(),
-                results: self
-                    .user_answers
-                    .values()
-                    .map(|(a, _)| a.as_str())
-                    .counts()
-                    .into_iter()
-                    .collect_vec(),
+                results: self.results(),
                 case_sensitive: self.config.case_sensitive,
             },
         }
@@ -577,7 +577,7 @@ impl State {
         &mut self,
         watchers: &Watchers,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         message: &crate::AlarmMessage,
         index: usize,
@@ -607,7 +607,7 @@ impl QuestionReceiveMessage for State {
         watchers: &Watchers,
         team_manager: Option<&TeamManager<crate::names::NameStyle>>,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         index: usize,
         count: usize,
@@ -629,7 +629,7 @@ impl QuestionReceiveMessage for State {
         watcher_id: Id,
         message: IncomingPlayerMessage,
         watchers: &Watchers,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
     ) {
         if let IncomingPlayerMessage::StringAnswer(v) = message {

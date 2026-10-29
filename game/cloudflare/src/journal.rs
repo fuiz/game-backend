@@ -27,13 +27,14 @@
 use std::cell::Cell;
 
 use fuiz::{
-    tick::Tick,
     wal::{Entry, Event, Replay},
     watcher,
 };
 use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 use worker::*;
+
+use crate::tick::SampledTick;
 
 /// Entries appended between snapshots. Each entry is one small write; a
 /// snapshot is one write per 64 KiB of state, so the interval trades a rarer
@@ -116,7 +117,7 @@ impl Journal {
     ///
     /// Returns an error if the entry cannot be encoded or the write fails, so
     /// the object can surface a message it did not manage to make durable.
-    pub async fn append(&self, storage: &Storage, tick: Tick, event: Event) -> Result<()> {
+    pub async fn append(&self, storage: &Storage, tick: SampledTick, event: Event) -> Result<()> {
         let seq = self.seq.get() + 1;
 
         let mut bytes = Vec::new();
@@ -239,7 +240,7 @@ async fn read_snapshot(storage: &Storage) -> Option<fuiz::game::Game> {
 /// well-formed, which is worse than coming up short: a game rebuilt from a
 /// short prefix is one clients can be resynchronised against, whereas one
 /// rebuilt across a hole silently contradicts what they were already told.
-async fn read_log(storage: &Storage, after: u64) -> Vec<Entry> {
+async fn read_log(storage: &Storage, after: u64) -> Vec<Entry<SampledTick>> {
     let start = log_key(after + 1);
     let options = ListOptions::new().prefix(LOG_PREFIX).start(&start);
 
@@ -251,7 +252,7 @@ async fn read_log(storage: &Storage, after: u64) -> Vec<Entry> {
         }
     };
 
-    let mut entries: Vec<Entry> = Vec::with_capacity(listed.size() as usize);
+    let mut entries: Vec<Entry<SampledTick>> = Vec::with_capacity(listed.size() as usize);
     let mut truncated = false;
     listed.for_each(&mut |value, _key| {
         if truncated {
@@ -259,8 +260,9 @@ async fn read_log(storage: &Storage, after: u64) -> Vec<Entry> {
         }
         match serde_wasm_bindgen::from_value::<Blob>(value)
             .map_err(|e| e.to_string())
-            .and_then(|stored| ciborium::from_reader::<Entry, _>(stored.bytes.as_slice()).map_err(|e| e.to_string()))
-        {
+            .and_then(|stored| {
+                ciborium::from_reader::<Entry<SampledTick>, _>(stored.bytes.as_slice()).map_err(|e| e.to_string())
+            }) {
             Ok(entry) => entries.push(entry),
             Err(e) => {
                 console_error!("Error decoding log entry, replaying up to it only: {:?}", e);

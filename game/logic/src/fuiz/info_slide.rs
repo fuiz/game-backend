@@ -207,7 +207,7 @@ impl PhasedSlide<()> for State {
         _team_manager: Option<&TeamManager<crate::names::NameStyle>>,
         watchers: &Watchers,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         index: usize,
         count: usize,
@@ -254,7 +254,7 @@ impl State {
         &mut self,
         watchers: &Watchers,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         index: usize,
         count: usize,
@@ -278,7 +278,7 @@ impl State {
     }
 
     /// Synchronization message for a newly connected watcher.
-    pub fn state_message(&self, index: usize, count: usize) -> SyncMessage<'_> {
+    pub fn state_message(&self, now: Timestamp, index: usize, count: usize) -> SyncMessage<'_> {
         SyncMessage::ContentAnnouncement {
             index,
             count,
@@ -288,7 +288,7 @@ impl State {
             duration: match self.state() {
                 // Not on screen yet, so the full duration is still ahead.
                 Phase::Unstarted => self.config.duration,
-                Phase::Content => self.config.duration.map(|d| d.saturating_sub(self.elapsed())),
+                Phase::Content => self.config.duration.map(|d| d.saturating_sub(self.elapsed(now))),
             },
         }
     }
@@ -301,7 +301,7 @@ impl State {
         watchers: &Watchers,
         team_manager: Option<&TeamManager<crate::names::NameStyle>>,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         message: &crate::AlarmMessage,
     ) -> SlideAction<S> {
@@ -309,7 +309,7 @@ impl State {
             return SlideAction::Stay;
         }
         add_scores_to_leaderboard(self, leaderboard, watchers, team_manager, tick.now(), &tunnel_finder);
-        SlideAction::Next { schedule_message, tick }
+        SlideAction::Next { schedule_message }
     }
 }
 
@@ -320,7 +320,7 @@ impl QuestionReceiveMessage for State {
         watchers: &Watchers,
         team_manager: Option<&TeamManager<crate::names::NameStyle>>,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         index: usize,
         count: usize,
@@ -343,7 +343,7 @@ impl QuestionReceiveMessage for State {
         _watcher_id: Id,
         _message: IncomingPlayerMessage,
         _watchers: &Watchers,
-        _tick: Tick,
+        _tick: impl Tick,
         _tunnel_finder: F,
     ) {
     }
@@ -354,6 +354,7 @@ impl QuestionReceiveMessage for State {
 mod tests {
     use super::*;
     use crate::fuiz::common::Phase as _;
+    use crate::time::test_now;
 
     fn config(duration: Option<Duration>) -> SlideConfig {
         SlideConfig {
@@ -375,7 +376,7 @@ mod tests {
         let state = config(Some(Duration::from_secs(20))).to_state();
         let SyncMessage::ContentAnnouncement {
             duration, title, body, ..
-        } = state.state_message(0, 1);
+        } = state.state_message(test_now(), 0, 1);
         assert_eq!(duration, Some(Duration::from_secs(20)));
         assert_eq!(title, "A word on photosynthesis");
         assert_eq!(body, Some("Plants turn light into sugar."));
@@ -384,7 +385,7 @@ mod tests {
     #[test]
     fn host_paced_slides_carry_no_duration() {
         let state = config(None).to_state();
-        let SyncMessage::ContentAnnouncement { duration, .. } = state.state_message(0, 1);
+        let SyncMessage::ContentAnnouncement { duration, .. } = state.state_message(test_now(), 0, 1);
         assert!(duration.is_none());
     }
 

@@ -434,7 +434,7 @@ impl PhasedSlide<Vec<usize>> for State {
         team_manager: Option<&TeamManager<crate::names::NameStyle>>,
         watchers: &Watchers,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         index: usize,
         count: usize,
@@ -545,7 +545,7 @@ impl State {
         team_manager: Option<&TeamManager<crate::names::NameStyle>>,
         watchers: &Watchers,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         index: usize,
         count: usize,
@@ -623,7 +623,7 @@ impl State {
         team_manager: Option<&TeamManager<crate::names::NameStyle>>,
         watchers: &Watchers,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         index: usize,
         count: usize,
@@ -724,6 +724,7 @@ impl State {
     /// * `F` - Function type for finding tunnels by participant ID
     pub fn state_message<F: TunnelFinder>(
         &self,
+        now: Timestamp,
         watcher_id: Id,
         watcher_kind: ValueKind,
         team_manager: Option<&TeamManager<crate::names::NameStyle>>,
@@ -747,7 +748,7 @@ impl State {
                 duration: self
                     .config
                     .introduce_question
-                    .map(|duration| duration.saturating_sub(self.elapsed())),
+                    .map(|duration| duration.saturating_sub(self.elapsed(now))),
             },
             Phase::Answers => SyncMessage::AnswersAnnouncement {
                 index,
@@ -757,7 +758,7 @@ impl State {
                 duration: self
                     .config
                     .time_limit
-                    .map(|duration| duration.saturating_sub(self.elapsed())),
+                    .map(|duration| duration.saturating_sub(self.elapsed(now))),
                 answers: self.get_answers_for_player(
                     watcher_id,
                     watcher_kind,
@@ -821,7 +822,7 @@ impl State {
         watchers: &Watchers,
         team_manager: Option<&TeamManager<crate::names::NameStyle>>,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         message: &crate::AlarmMessage,
         index: usize,
@@ -851,7 +852,7 @@ impl QuestionReceiveMessage for State {
         watchers: &Watchers,
         team_manager: Option<&TeamManager<crate::names::NameStyle>>,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         index: usize,
         count: usize,
@@ -873,7 +874,7 @@ impl QuestionReceiveMessage for State {
         watcher_id: Id,
         message: IncomingPlayerMessage,
         watchers: &Watchers,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
     ) {
         let answer = match self.config.answer_mode {

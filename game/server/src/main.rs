@@ -2,6 +2,7 @@
 
 mod clashmap;
 mod game_manager;
+mod tick;
 
 use actix_web::{
     App, HttpRequest, HttpResponse, HttpServer, Responder, get,
@@ -126,7 +127,7 @@ async fn add(data: Data<AppState>, request: web::Json<GameRequest>) -> impl Resp
 
     let GameRequest { config, options } = request;
 
-    let host_id = Id::new();
+    let host_id = Id::from_rng(&mut tick::SecureRng);
     let game_id = data.game_manager.add_game(config, options, host_id, &data.settings);
 
     // Stale Detection
@@ -265,7 +266,7 @@ async fn watch(
                                     }
                                 }
                                 IncomingMessage::Ghost(_) => {
-                                    let new_id = Id::new();
+                                    let new_id = Id::from_rng(&mut tick::SecureRng);
                                     watcher_id = Some(new_id);
 
                                     own_session.send_message(&UpdateMessage::IdAssign(new_id).into());

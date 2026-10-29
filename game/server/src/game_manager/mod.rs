@@ -3,9 +3,8 @@ use std::time::Duration;
 use enum_map::EnumMap;
 use thiserror::Error;
 
-use crate::{Session, clashmap::ClashMap};
+use crate::{Session, clashmap::ClashMap, tick::SampledTick};
 
-use fuiz::tick::Tick;
 use fuiz::{
     AlarmMessage,
     fuiz::config::Fuiz,
@@ -74,7 +73,7 @@ impl GameManager {
         let shared_game = Box::new(Game::new(fuiz, options, host_id, settings));
 
         loop {
-            let game_id = GameId::new();
+            let game_id = GameId::new(&mut crate::tick::SecureRng);
 
             let Some(mut game) = self.games[game_id].0.try_write() else {
                 continue;
@@ -101,7 +100,7 @@ impl GameManager {
 
     pub fn add_unassigned(&self, game_id: GameId, watcher_id: Id) -> Result<Result<(), watcher::Error>, GameVanish> {
         self.with_game_mut(game_id, |game| {
-            game.add_unassigned(watcher_id, Tick::default(), |id| self.tunnel_finder(id))
+            game.add_unassigned(watcher_id, SampledTick::sample(), |id| self.tunnel_finder(id))
         })
     }
 
@@ -119,7 +118,7 @@ impl GameManager {
         schedule_message: F,
     ) -> Result<(), GameVanish> {
         self.with_game_mut(game_id, |game| {
-            game.receive_message(watcher_id, message, schedule_message, Tick::default(), |id| {
+            game.receive_message(watcher_id, message, schedule_message, SampledTick::sample(), |id| {
                 self.tunnel_finder(id)
             });
         })
@@ -132,7 +131,7 @@ impl GameManager {
         schedule_message: F,
     ) -> Result<(), GameVanish> {
         self.with_game_mut(game_id, |game| {
-            game.receive_alarm(alarm_message, schedule_message, Tick::default(), |id| {
+            game.receive_alarm(alarm_message, schedule_message, SampledTick::sample(), |id| {
                 self.tunnel_finder(id)
             });
         })
@@ -150,7 +149,7 @@ impl GameManager {
 
     pub fn rejoin(&self, game_id: GameId, watcher_id: Id) -> Result<Result<(), watcher::Error>, GameVanish> {
         self.with_game_mut(game_id, |game| {
-            game.rejoin(watcher_id, Tick::default(), |id| self.tunnel_finder(id))
+            game.rejoin(watcher_id, SampledTick::sample(), |id| self.tunnel_finder(id))
         })
     }
 

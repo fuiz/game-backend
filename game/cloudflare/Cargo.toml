@@ -22,5 +22,7 @@ garde = { version = "0.23", features = ["derive"] }
 fuiz = { path = "../logic", features = ["serializable"] }
 serde_bytes = "0.11"
 ciborium = "0.2"
+fastrand = { version = "2", features = ["js"] } # Seeds the ticks game logic draws randomness from
+getrandom = { version = "0.4.1", features = ["wasm_js"] } # Ids handed to clients, which must not be guessable
 rustc-hash = "2"          # FxHashSet, matching the set type the logic crate hands back
 serde-wasm-bindgen = "0.6" # Decoding the values a storage listing returns

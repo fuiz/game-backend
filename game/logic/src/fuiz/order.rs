@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use crate::tick::Tick;
+use crate::tick::{Rng, Tick};
 use crate::time::Timestamp;
 use garde::Validate;
 use rustc_hash::FxHashMap;
@@ -349,7 +349,7 @@ impl PhasedSlide<Vec<String>> for State {
         _team_manager: Option<&TeamManager<crate::names::NameStyle>>,
         watchers: &Watchers,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         index: usize,
         count: usize,
@@ -402,7 +402,8 @@ impl PhasedSlide<Vec<String>> for State {
                     return;
                 }
                 self.shuffled_answers.clone_from(&self.config.answers);
-                fastrand::shuffle(&mut self.shuffled_answers);
+                // Drawn from the tick so a replay deals the same order players saw.
+                tick.rng().shuffle(&mut self.shuffled_answers);
 
                 self.start_timer_at(tick.now());
                 self.reserve_for_players(watchers.specific_count(ValueKind::Player));
@@ -443,7 +444,7 @@ impl State {
         &mut self,
         watchers: &Watchers,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         index: usize,
         count: usize,
@@ -504,7 +505,7 @@ impl State {
         &mut self,
         watchers: &Watchers,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         index: usize,
         count: usize,
@@ -535,7 +536,7 @@ impl State {
     /// # Returns
     ///
     /// A `SyncMessage` appropriate for the current state
-    pub fn state_message(&self, index: usize, count: usize) -> SyncMessage<'_> {
+    pub fn state_message(&self, now: Timestamp, index: usize, count: usize) -> SyncMessage<'_> {
         match self.state() {
             Phase::Unstarted => SyncMessage::SlideAnnouncement {
                 index,
@@ -551,7 +552,7 @@ impl State {
                 duration: self
                     .config
                     .introduce_question
-                    .map(|duration| duration.saturating_sub(self.elapsed())),
+                    .map(|duration| duration.saturating_sub(self.elapsed(now))),
             },
             Phase::Answers => SyncMessage::AnswersAnnouncement {
                 index,
@@ -563,7 +564,7 @@ impl State {
                 duration: self
                     .config
                     .time_limit
-                    .map(|duration| duration.saturating_sub(self.elapsed())),
+                    .map(|duration| duration.saturating_sub(self.elapsed(now))),
             },
             Phase::AnswersResults => SyncMessage::AnswersResults {
                 index,
@@ -610,7 +611,7 @@ impl State {
         &mut self,
         watchers: &Watchers,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         message: &crate::AlarmMessage,
         index: usize,
@@ -640,7 +641,7 @@ impl QuestionReceiveMessage for State {
         watchers: &Watchers,
         team_manager: Option<&TeamManager<crate::names::NameStyle>>,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         index: usize,
         count: usize,
@@ -662,7 +663,7 @@ impl QuestionReceiveMessage for State {
         watcher_id: Id,
         message: IncomingPlayerMessage,
         watchers: &Watchers,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
     ) {
         if let IncomingPlayerMessage::StringArrayAnswer(v) = message {

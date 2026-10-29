@@ -112,7 +112,7 @@ impl<N: names::NamingScheme> TeamManager<N> {
         &mut self,
         watchers: &mut Watchers,
         names: &mut names::Names,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         profanity: Profanity,
     ) {
@@ -147,10 +147,10 @@ impl<N: names::NamingScheme> TeamManager<N> {
     /// no tick to hand; message paths use [`Self::create_preference_groups_with`].
     #[cfg(test)]
     fn create_preference_groups(&self, players: &[Id]) -> Vec<Vec<Id>> {
-        self.create_preference_groups_with(players, &mut fastrand::Rng::new())
+        self.create_preference_groups_with(players, &mut crate::tick::testing::TestRng::new())
     }
 
-    fn create_preference_groups_with(&self, players: &[Id], rng: &mut fastrand::Rng) -> Vec<Vec<Id>> {
+    fn create_preference_groups_with(&self, players: &[Id], rng: &mut impl crate::tick::Rng) -> Vec<Vec<Id>> {
         // Random mode has no preferences; every player is trivially their own group.
         if self.assign_random {
             let mut groups: Vec<Vec<Id>> = players.iter().map(|&id| vec![id]).collect();
@@ -270,7 +270,7 @@ impl<N: names::NamingScheme> TeamManager<N> {
         names: &mut names::Names,
         profanity: Profanity,
     ) -> Vec<(Id, String, Vec<Id>)> {
-        self.create_team_id_names_with(teams, names, profanity, &mut fastrand::Rng::new())
+        self.create_team_id_names_with(teams, names, profanity, &mut crate::tick::testing::TestRng::new())
     }
 
     fn create_team_id_names_with(
@@ -278,7 +278,7 @@ impl<N: names::NamingScheme> TeamManager<N> {
         teams: Vec<Vec<Id>>,
         names: &mut names::Names,
         profanity: Profanity,
-        rng: &mut fastrand::Rng,
+        rng: &mut impl crate::tick::Rng,
     ) -> Vec<(Id, String, Vec<Id>)> {
         teams
             .into_iter()
@@ -309,7 +309,7 @@ impl<N: names::NamingScheme> TeamManager<N> {
         team_id: Id,
         names: &mut names::Names,
         profanity: Profanity,
-        rng: &mut fastrand::Rng,
+        rng: &mut impl crate::tick::Rng,
     ) -> String {
         loop {
             let name = self.name_style.get_plural_name(rng);
@@ -334,9 +334,13 @@ impl<N: names::NamingScheme> TeamManager<N> {
     ///
     /// A vector of tuples, each containing a team name and a vector of player names
     pub fn team_assignments(&self, names: &names::Names) -> Vec<(String, Vec<String>)> {
-        self.team_to_players
+        // Formation order rather than the map's, so every summary of the game
+        // lists the teams alike.
+        self.teams
             .iter()
-            .map(|(team_id, players)| {
+            .flatten()
+            .map(|(team_id, _)| {
+                let players = self.team_to_players.get(team_id).map_or(&[][..], Vec::as_slice);
                 let team_name = names.get_name_or_unknown(team_id).to_owned();
                 let player_names = players
                     .iter()
@@ -379,9 +383,8 @@ impl<N: names::NamingScheme> TeamManager<N> {
     /// Every team in formation order, each with its member ids.
     ///
     /// [`Self::team_assignments`] answers the same question for the end-of-game
-    /// summary, with names already resolved and in whatever order the map
-    /// iterates. This one keeps the formation order players see and hands back
-    /// the ids, which is what a caller needs to ask who is still connected.
+    /// summary, with names already resolved. This one hands back the ids,
+    /// which is what a caller needs to ask who is still connected.
     ///
     /// # Returns
     ///
@@ -658,6 +661,7 @@ impl<N: names::NamingScheme> TeamManager<N> {
 mod tests {
     use crate::names::NameStyle;
     use crate::session::Tunnel;
+    use crate::tick::testing::{TestRng, TestTick};
 
     use super::*;
 
@@ -697,7 +701,13 @@ mod tests {
         }
 
         // Finalize team assignment
-        manager.finalize(&mut watchers, &mut names, Tick::default(), tunnel, Profanity::Censor);
+        manager.finalize(
+            &mut watchers,
+            &mut names,
+            TestTick::default(),
+            tunnel,
+            Profanity::Censor,
+        );
 
         // Sort players (to match original test's behavior)
         players.sort();
@@ -841,7 +851,13 @@ mod tests {
                 .unwrap();
         }
 
-        manager.finalize(&mut watchers, &mut names, Tick::default(), tunnel, Profanity::Censor);
+        manager.finalize(
+            &mut watchers,
+            &mut names,
+            TestTick::default(),
+            tunnel,
+            Profanity::Censor,
+        );
 
         let team_names = manager.team_names().unwrap();
         assert_eq!(team_names.len(), 1);
@@ -865,7 +881,13 @@ mod tests {
                 .unwrap();
         }
 
-        manager.finalize(&mut watchers, &mut names, Tick::default(), tunnel, Profanity::Censor);
+        manager.finalize(
+            &mut watchers,
+            &mut names,
+            TestTick::default(),
+            tunnel,
+            Profanity::Censor,
+        );
 
         let rosters: Vec<(&str, &[Id])> = manager.rosters().unwrap().collect();
 
@@ -896,7 +918,13 @@ mod tests {
             .add_watcher(player, watcher::Value::Player(watcher::PlayerValue::Individual))
             .unwrap();
 
-        manager.finalize(&mut watchers, &mut names, Tick::default(), tunnel, Profanity::Censor);
+        manager.finalize(
+            &mut watchers,
+            &mut names,
+            TestTick::default(),
+            tunnel,
+            Profanity::Censor,
+        );
         let team_count = manager.rosters().unwrap().count();
 
         manager.remove_player(player);
@@ -924,7 +952,13 @@ mod tests {
                 .unwrap();
         }
 
-        manager.finalize(&mut watchers, &mut names, Tick::default(), tunnel, Profanity::Censor);
+        manager.finalize(
+            &mut watchers,
+            &mut names,
+            TestTick::default(),
+            tunnel,
+            Profanity::Censor,
+        );
 
         watchers
             .add_watcher(player3, watcher::Value::Player(watcher::PlayerValue::Individual))
@@ -949,7 +983,13 @@ mod tests {
             .add_watcher(player1, watcher::Value::Player(watcher::PlayerValue::Individual))
             .unwrap();
 
-        manager.finalize(&mut watchers, &mut names, Tick::default(), tunnel, Profanity::Censor);
+        manager.finalize(
+            &mut watchers,
+            &mut names,
+            TestTick::default(),
+            tunnel,
+            Profanity::Censor,
+        );
 
         let first_assignment = manager.add_player(player1, &mut watchers);
         let second_assignment = manager.add_player(player1, &mut watchers);
@@ -975,7 +1015,13 @@ mod tests {
                 .unwrap();
         }
 
-        manager.finalize(&mut watchers, &mut names, Tick::default(), tunnel, Profanity::Censor);
+        manager.finalize(
+            &mut watchers,
+            &mut names,
+            TestTick::default(),
+            tunnel,
+            Profanity::Censor,
+        );
 
         let index = manager.team_index(player1, |_| true);
         assert!(index.is_some());
@@ -1007,7 +1053,13 @@ mod tests {
                 .unwrap();
         }
 
-        manager.finalize(&mut watchers, &mut names, Tick::default(), tunnel, Profanity::Censor);
+        manager.finalize(
+            &mut watchers,
+            &mut names,
+            TestTick::default(),
+            tunnel,
+            Profanity::Censor,
+        );
 
         // Create a filter that allows some players but not player1
         // This ensures that find_map iterates and hits the None branch for non-matching players
@@ -1034,7 +1086,13 @@ mod tests {
                 .unwrap();
         }
 
-        manager.finalize(&mut watchers, &mut names, Tick::default(), tunnel, Profanity::Censor);
+        manager.finalize(
+            &mut watchers,
+            &mut names,
+            TestTick::default(),
+            tunnel,
+            Profanity::Censor,
+        );
 
         let team_ids = manager.all_ids();
         assert_eq!(team_ids.len(), 1);
@@ -1062,7 +1120,13 @@ mod tests {
         manager.set_preferences(player1, vec![player2]);
         manager.set_preferences(player2, vec![player1]);
 
-        manager.finalize(&mut watchers, &mut names, Tick::default(), tunnel, Profanity::Censor);
+        manager.finalize(
+            &mut watchers,
+            &mut names,
+            TestTick::default(),
+            tunnel,
+            Profanity::Censor,
+        );
 
         let team1 = manager.get_team(player1);
         let team2 = manager.get_team(player2);
@@ -1094,7 +1158,13 @@ mod tests {
         manager.set_preferences(player3, vec![player1]);
         manager.set_preferences(player4, vec![player5]);
 
-        manager.finalize(&mut watchers, &mut names, Tick::default(), tunnel, Profanity::Censor);
+        manager.finalize(
+            &mut watchers,
+            &mut names,
+            TestTick::default(),
+            tunnel,
+            Profanity::Censor,
+        );
 
         assert!(manager.get_team(player1).is_some());
         assert!(manager.get_team(player2).is_some());
@@ -1121,7 +1191,13 @@ mod tests {
                 .unwrap();
         }
 
-        manager.finalize(&mut watchers, &mut names, Tick::default(), tunnel, Profanity::Censor);
+        manager.finalize(
+            &mut watchers,
+            &mut names,
+            TestTick::default(),
+            tunnel,
+            Profanity::Censor,
+        );
 
         let team_ids = manager.all_ids();
         assert_ne!(team_ids, [] as [watcher::Id; 0]);
@@ -1142,7 +1218,13 @@ mod tests {
         let mut names = names::Names::default();
         let tunnel = |_id| Some(MockTunnel {});
 
-        manager.finalize(&mut watchers, &mut names, Tick::default(), tunnel, Profanity::Censor);
+        manager.finalize(
+            &mut watchers,
+            &mut names,
+            TestTick::default(),
+            tunnel,
+            Profanity::Censor,
+        );
 
         let team_ids = manager.all_ids();
         assert_eq!(team_ids.len(), 1);
@@ -1186,7 +1268,13 @@ mod tests {
         manager.set_preferences(player3, vec![player4]);
         manager.set_preferences(player4, vec![player3]);
 
-        manager.finalize(&mut watchers, &mut names, Tick::default(), tunnel, Profanity::Censor);
+        manager.finalize(
+            &mut watchers,
+            &mut names,
+            TestTick::default(),
+            tunnel,
+            Profanity::Censor,
+        );
 
         let team_ids = manager.all_ids();
         assert_ne!(team_ids, [] as [watcher::Id; 0]);
@@ -1220,7 +1308,13 @@ mod tests {
         manager.set_preferences(player2, vec![player3]);
         manager.set_preferences(player3, vec![player2]);
 
-        manager.finalize(&mut watchers, &mut names, Tick::default(), tunnel, Profanity::Censor);
+        manager.finalize(
+            &mut watchers,
+            &mut names,
+            TestTick::default(),
+            tunnel,
+            Profanity::Censor,
+        );
 
         let team_ids = manager.all_ids();
         assert_ne!(team_ids, [] as [watcher::Id; 0]);
@@ -1262,11 +1356,23 @@ mod tests {
         }
 
         // First finalization
-        manager.finalize(&mut watchers, &mut names, Tick::default(), tunnel, Profanity::Censor);
+        manager.finalize(
+            &mut watchers,
+            &mut names,
+            TestTick::default(),
+            tunnel,
+            Profanity::Censor,
+        );
         let initial_teams = manager.teams.clone();
 
         // Second finalization should not change anything and hit line 119
-        manager.finalize(&mut watchers, &mut names, Tick::default(), tunnel, Profanity::Censor);
+        manager.finalize(
+            &mut watchers,
+            &mut names,
+            TestTick::default(),
+            tunnel,
+            Profanity::Censor,
+        );
 
         // Verify teams haven't changed
         assert_eq!(manager.teams, initial_teams);
@@ -1934,7 +2040,7 @@ mod tests {
         }
 
         impl names::NamingScheme for MockCollidingNameStyle {
-            fn get_name(&self, _rng: &mut fastrand::Rng) -> String {
+            fn get_name(&self, _rng: &mut impl crate::tick::Rng) -> String {
                 let mut count = self.call_count.borrow_mut();
                 *count += 1;
 
@@ -1946,7 +2052,7 @@ mod tests {
                 }
             }
 
-            fn get_plural_name(&self, rng: &mut fastrand::Rng) -> String {
+            fn get_plural_name(&self, rng: &mut impl crate::tick::Rng) -> String {
                 // Override to avoid pluralization for our test
                 self.get_name(rng)
             }
@@ -1965,7 +2071,7 @@ mod tests {
 
             let team_id = Id::new();
             let unique_name =
-                manager.generate_unique_team_name(team_id, &mut names, Profanity::Censor, &mut fastrand::Rng::new());
+                manager.generate_unique_team_name(team_id, &mut names, Profanity::Censor, &mut TestRng::new());
 
             // Should have generated a different name due to collision
             assert_ne!(unique_name, "Cats");
@@ -1986,7 +2092,7 @@ mod tests {
 
             let team_id = Id::new();
             let unique_name =
-                manager.generate_unique_team_name(team_id, &mut names, Profanity::Censor, &mut fastrand::Rng::new());
+                manager.generate_unique_team_name(team_id, &mut names, Profanity::Censor, &mut TestRng::new());
 
             // Should use the first generated name since no collision
             assert_eq!(unique_name, "Dogs");
@@ -2012,7 +2118,7 @@ mod tests {
 
             let team_id = Id::new();
             let unique_name =
-                manager.generate_unique_team_name(team_id, &mut names, Profanity::Censor, &mut fastrand::Rng::new());
+                manager.generate_unique_team_name(team_id, &mut names, Profanity::Censor, &mut TestRng::new());
 
             // Should eventually find a unique name
             assert_eq!(unique_name, "Birds 3");

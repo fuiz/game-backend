@@ -108,6 +108,7 @@ impl SlideRecap {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+    use crate::time::test_now;
 
     fn recap(correct_answer: Option<&str>) -> SlideRecap {
         SlideRecap {
@@ -128,7 +129,7 @@ mod tests {
             player,
             GivenAnswer {
                 answer: Some("Saturn".to_owned()),
-                answered_at: Timestamp::now(),
+                answered_at: test_now(),
                 verdict: Verdict::Incorrect,
             },
         );

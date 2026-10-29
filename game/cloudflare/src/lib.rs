@@ -3,6 +3,7 @@
 mod game;
 mod game_manager;
 mod journal;
+mod tick;
 
 use garde::Validate;
 use serde::{Deserialize, Serialize};

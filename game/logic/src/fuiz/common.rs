@@ -65,7 +65,7 @@ pub struct SlideCore<P: Phase> {
     /// Time when answers were first accepted, or `None` if not yet started.
     pub answer_start: Option<Timestamp>,
     /// Distinct live players who have answered. Maintained incrementally by
-    /// [`AnswerHandler::record_answer`], [`AnswerHandler::mark_watcher_left`],
+    /// [`AnswerHandler::record_answer_at`], [`AnswerHandler::mark_watcher_left`],
     /// and [`AnswerHandler::mark_watcher_returned`].
     #[cfg_attr(feature = "serializable", serde(default))]
     pub live_answered_count: usize,
@@ -166,25 +166,14 @@ pub trait SlideTimer {
         self.set_answer_start(Some(now));
     }
 
-    /// Start the timer from the live clock. Tests and other callers with no
-    /// tick to hand; the message paths use [`Self::start_timer_at`].
-    fn start_timer(&mut self) {
-        self.start_timer_at(Timestamp::now());
-    }
-
     /// Get the timer start time, falling back to `now` if it never started.
     fn timer_at(&self, now: Timestamp) -> Timestamp {
         self.answer_start().unwrap_or(now)
     }
 
-    /// Get the timer start time, or current time if not set
-    fn timer(&self) -> Timestamp {
-        self.timer_at(Timestamp::now())
-    }
-
-    /// Get the elapsed time since the timer started
-    fn elapsed(&self) -> Duration {
-        self.timer().elapsed()
+    /// Time between the timer starting and `now`, or zero if it never started.
+    fn elapsed(&self, now: Timestamp) -> Duration {
+        now.duration_since(self.timer_at(now))
     }
 }
 
@@ -225,7 +214,7 @@ pub trait AnswerHandler<AnswerType>: HasSlideCore {
 
     /// Number of distinct *live* players who have answered.
     ///
-    /// Maintained incrementally by [`Self::record_answer`],
+    /// Maintained incrementally by [`Self::record_answer_at`],
     /// [`Self::mark_watcher_left`], and [`Self::mark_watcher_returned`] so
     /// that "all answered" / "answered count" checks are O(1) instead of
     /// scanning the watcher set per answer.
@@ -267,11 +256,11 @@ pub trait AnswerHandler<AnswerType>: HasSlideCore {
         }
     }
 
-    /// Records a player's answer with the current timestamp. Tests and other
-    /// callers with no tick to hand; message paths use
-    /// [`Self::record_answer_at`].
+    /// Records a player's answer stamped with the current time, for tests;
+    /// message paths use [`Self::record_answer_at`].
+    #[cfg(test)]
     fn record_answer(&mut self, id: Id, answer: AnswerType) {
-        self.record_answer_at(id, answer, Timestamp::now());
+        self.record_answer_at(id, answer, crate::time::test_now());
     }
 
     /// Notify the slide that a watcher has gone offline.
@@ -561,7 +550,7 @@ pub(crate) trait PhasedSlide<AnswerType: Clone>: AnswerHandler<AnswerType> + Sli
         team_manager: Option<&TeamManager<crate::names::NameStyle>>,
         watchers: &Watchers,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         index: usize,
         count: usize,
@@ -575,7 +564,7 @@ pub(crate) trait PhasedSlide<AnswerType: Clone>: AnswerHandler<AnswerType> + Sli
         watchers: &Watchers,
         team_manager: Option<&TeamManager<crate::names::NameStyle>>,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         index: usize,
         count: usize,
@@ -594,7 +583,7 @@ pub(crate) trait PhasedSlide<AnswerType: Clone>: AnswerHandler<AnswerType> + Sli
             SlideAction::Stay
         } else {
             add_scores_to_leaderboard(self, leaderboard, watchers, team_manager, tick.now(), &tunnel_finder);
-            SlideAction::Next { schedule_message, tick }
+            SlideAction::Next { schedule_message }
         }
     }
 
@@ -606,7 +595,7 @@ pub(crate) trait PhasedSlide<AnswerType: Clone>: AnswerHandler<AnswerType> + Sli
         team_manager: Option<&TeamManager<crate::names::NameStyle>>,
         watchers: &Watchers,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         index: usize,
         count: usize,
@@ -660,7 +649,7 @@ pub(crate) trait QuestionReceiveMessage {
         watchers: &Watchers,
         team_manager: Option<&TeamManager<crate::names::NameStyle>>,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         index: usize,
         count: usize,
@@ -687,7 +676,7 @@ pub(crate) trait QuestionReceiveMessage {
         watcher_id: Id,
         message: crate::game::IncomingPlayerMessage,
         watchers: &Watchers,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
     );
 
@@ -725,7 +714,7 @@ pub(crate) trait QuestionReceiveMessage {
         watchers: &Watchers,
         team_manager: Option<&TeamManager<crate::names::NameStyle>>,
         schedule_message: S,
-        tick: Tick,
+        tick: impl Tick,
         tunnel_finder: F,
         index: usize,
         count: usize,

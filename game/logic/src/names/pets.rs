@@ -27,17 +27,17 @@ static NAME_PARTS: LazyLock<NameParts> = LazyLock::new(|| NameParts {
 /// Generates a random pet-style name with the configured number of parts.
 ///
 /// Returns the name as a vector of word parts, ordered from modifier to noun.
-pub fn pet_name(config: &NameConfig, rng: &mut fastrand::Rng) -> Vec<&'static str> {
+pub fn pet_name(config: &NameConfig, rng: &mut impl crate::tick::Rng) -> Vec<&'static str> {
     pet_name_inner(config, false, rng)
 }
 
 /// Same as [`pet_name`] but draws the trailing noun from the pre-pluralized
 /// word list.
-pub fn pet_name_plural(config: &NameConfig, rng: &mut fastrand::Rng) -> Vec<&'static str> {
+pub fn pet_name_plural(config: &NameConfig, rng: &mut impl crate::tick::Rng) -> Vec<&'static str> {
     pet_name_inner(config, true, rng)
 }
 
-fn pet_name_inner(config: &NameConfig, plural_noun: bool, rng: &mut fastrand::Rng) -> Vec<&'static str> {
+fn pet_name_inner(config: &NameConfig, plural_noun: bool, rng: &mut impl crate::tick::Rng) -> Vec<&'static str> {
     let name_parts = &*NAME_PARTS;
     let nouns = if plural_noun {
         &name_parts.nouns_plural

@@ -9,14 +9,10 @@ crate-type = ["lib"]
 
 [features]
 figment = ["dep:figment"] # Enable figment Provider impl for Settings
-# When enabled, the game `Timestamp` is stored as a `u64` count of nanoseconds
-# since the UNIX epoch and ships fully working serde impls. Required for any
-# consumer that persists `Game` state across the wire (e.g. fuiz-cloudflare's
-# DO/KV). When disabled (default), `Timestamp` wraps a native
-# `std::time::Instant` for the cheapest possible subtraction; serde impls
-# compile to runtime errors so any accidental serialization fails loud
-# instead of silently corrupting state. Wasm targets unconditionally use the
-# `u64` backing regardless of the feature.
+# Derives serde for `Game` and the state it holds. Required for any consumer
+# that persists a game across the wire (e.g. fuiz-cloudflare's DO/KV). Off by
+# default, so an attempt to persist a game from a build that doesn't mean to
+# is a compile error rather than a silent surprise.
 serializable = []
 
 [dependencies]
@@ -35,17 +31,7 @@ derive_more = { version = "2", features = ["full"] } # Extended derive macros
 
 # Game logic and utilities
 itertools = "0.15" # Iterator extensions
-fastrand = { version = "2", features = [
-    "js",
-] } # Fast random number generation (WASM compatible)
-uuid = { version = "1", features = [
-    "v4",
-    "serde",
-    "js",
-] } # Unique identifiers (WASM compatible)
-web-time = { version = "1.1", features = [
-    "serde",
-] } # Cross-platform time handling (WASM/native)
+uuid = { version = "1", features = ["serde"] } # Identifier format; ids are minted from a `Tick` or the server
 once_cell_serde = { version = "1.20", features = [
     "serde",
 ] } # Lazy static values with serde
@@ -63,5 +49,15 @@ rustrict = { version = "0.7", default-features = false, features = [
 workspace = true
 
 [dev-dependencies]
+fastrand = "2"     # Test ticks; game logic itself only draws randomness through `Tick`
 serde_json = "1.0" # JSON support for serde
 ciborium = "0.2"   # CBOR, to compare persisted state the way the worker stores it
+
+# Both rebuild games from persisted state, which only exists with persistence on.
+[[test]]
+name = "wal_replay"
+required-features = ["serializable"]
+
+[[test]]
+name = "replay_fuzz"
+required-features = ["serializable"]

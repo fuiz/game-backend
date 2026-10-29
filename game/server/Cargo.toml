@@ -17,6 +17,7 @@ dashmap = "6"
 derive-where = "1"
 enum-map = { version = "3", features = ["serde"] }
 fastrand = "2"
+getrandom = "0.4.1" # Ids handed to clients, which must not be guessable
 futures-util = "0.3"
 log = "0.4"
 pretty_env_logger = "0.5"
