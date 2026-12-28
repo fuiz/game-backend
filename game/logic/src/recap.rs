@@ -75,6 +75,9 @@ pub struct RecapEntry<'a> {
     pub question: &'a str,
     /// What the player answered, absent when they did not.
     pub answer: Option<&'a str>,
+    /// The teammate who gave that answer, absent when it is the player's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answered_by: Option<&'a str>,
     /// The right answer, absent when the slide has none to name.
     pub correct_answer: Option<&'a str>,
     /// Whether the slide has a right answer, so a player who skipped a poll
@@ -96,6 +99,7 @@ impl SlideRecap {
             number: self.number,
             question: &self.question,
             answer: given.and_then(|given| given.answer.as_deref()),
+            answered_by: None,
             correct_answer: self.correct_answer.as_deref(),
             graded: self.graded,
             verdict: given.map_or(Verdict::Unanswered, |given| given.verdict),

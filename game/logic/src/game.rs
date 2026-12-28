@@ -848,7 +848,7 @@ impl Game {
     /// In a team game the team scores on its earliest answer, so every member
     /// is shown that one, whoever gave it, and the verdict agrees with the
     /// points.
-    fn recap_entry<'a>(&self, recap: &'a SlideRecap, player: Id, points: Option<u64>) -> RecapEntry<'a> {
+    fn recap_entry<'a>(&'a self, recap: &'a SlideRecap, player: Id, points: Option<u64>) -> RecapEntry<'a> {
         let answerer = self
             .team_manager
             .as_ref()
@@ -860,7 +860,10 @@ impl Game {
                     .min()
             })
             .map_or(player, |(_, member)| member);
-        recap.entry_for(answerer, points)
+        RecapEntry {
+            answered_by: (answerer != player).then(|| self.names.get_name(&answerer)).flatten(),
+            ..recap.entry_for(answerer, points)
+        }
     }
 
     /// Tells `player` who else is on their team, if teams have been formed.
@@ -3257,6 +3260,75 @@ mod tests {
         assert!(
             rosters.contains(r#"{"name":"Ada","connected":true}"#),
             "the present member reads as connected: {rosters}"
+        );
+    }
+
+    /// A team scores on its first answer, so a teammate who sees that answer in
+    /// their recap has to be told it was not theirs.
+    #[test]
+    fn a_teammates_recap_names_whose_answer_counted() {
+        let host_id = crate::watcher::Id::new();
+        let mut game = Game::new(create_test_fuiz(), team_options(2), host_id, &test_settings());
+        let (host_tunnel, ada_tunnel, grace_tunnel) = (MockTunnel::new(), MockTunnel::new(), MockTunnel::new());
+        let ada = crate::watcher::Id::new();
+        let grace = crate::watcher::Id::new();
+        let tunnel_finder = |id: crate::watcher::Id| {
+            [(host_id, &host_tunnel), (ada, &ada_tunnel), (grace, &grace_tunnel)]
+                .into_iter()
+                .find(|(owner, _)| *owner == id)
+                .map(|(_, tunnel)| tunnel.clone())
+        };
+
+        game.watchers
+            .add_watcher(host_id, crate::watcher::Value::Host)
+            .expect("host joins");
+        for (id, name) in [(ada, "Ada"), (grace, "Grace")] {
+            game.watchers
+                .add_watcher(id, crate::watcher::Value::Unassigned)
+                .expect("player joins");
+            game.assign_player_name(id, name, test_now(), tunnel_finder)
+                .expect("name is free");
+        }
+
+        let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
+        let next = |game: &mut Game| {
+            let screen = game.current_host_screen();
+            game.receive_message(
+                host_id,
+                IncomingMessage::Host(IncomingHostMessage::Next(screen)),
+                schedule_message,
+                TestTick::default(),
+                tunnel_finder,
+            );
+        };
+        game.play(schedule_message, TestTick::default(), tunnel_finder);
+        while !matches!(game.state, State::Slide(_)) {
+            next(&mut game);
+        }
+        next(&mut game);
+        game.receive_message(
+            ada,
+            IncomingMessage::Player(IncomingPlayerMessage::IndexAnswer(1)),
+            schedule_message,
+            TestTick::default(),
+            tunnel_finder,
+        );
+        while matches!(game.state, State::Slide(_)) {
+            next(&mut game);
+        }
+
+        let entry = |tunnel: &MockTunnel| {
+            let sent = tunnel.messages.lock().unwrap().clone();
+            sent.into_iter()
+                .find(|message| message.contains("RecapEntry"))
+                .expect("the player is sent the finished slide")
+        };
+        let own = entry(&ada_tunnel);
+        assert!(!own.contains("answered_by"), "{own}");
+        let teammate = entry(&grace_tunnel);
+        assert!(
+            teammate.contains(r#""answer":"Wrong Answer","answered_by":"Ada""#),
+            "{teammate}"
         );
     }
 

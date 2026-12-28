@@ -111,10 +111,8 @@ impl From<LeaderboardSerde> for Leaderboard {
             .sorted_by_key(|(id, points)| (std::cmp::Reverse(*points), *id))
             .collect_vec();
 
-        let score_and_position = scores_descending
-            .iter()
-            .enumerate()
-            .map(|(i, (id, p))| (*id, (*p, i)))
+        let score_and_position = with_positions(&scores_descending)
+            .map(|(id, points, position)| (id, (points, position)))
             .collect();
 
         Leaderboard {
@@ -127,6 +125,22 @@ impl From<LeaderboardSerde> for Leaderboard {
     }
 }
 
+/// Pairs each entry of a descending leaderboard with its position, counted
+/// from 0. Equal scores share a position and the ones they take up are skipped,
+/// so two leaders are followed by third place.
+fn with_positions(scores_descending: &[(Id, u64)]) -> impl Iterator<Item = (Id, u64, usize)> + '_ {
+    scores_descending
+        .iter()
+        .enumerate()
+        .scan((None, 0), |(previous, position), (index, (id, points))| {
+            if *previous != Some(*points) {
+                *previous = Some(*points);
+                *position = index;
+            }
+            Some((*id, *points, *position))
+        })
+}
+
 /// Score information for a player or team
 ///
 /// Contains the player's current score and their position in the leaderboard.
@@ -135,12 +149,19 @@ impl From<LeaderboardSerde> for Leaderboard {
 pub struct ScoreMessage {
     /// Total points earned by the player or team
     pub points: u64,
-    /// Current position in the leaderboard, counted from 0
+    /// Current position in the leaderboard, counted from 0 and shared by
+    /// everyone on the same score
     pub position: usize,
-    /// Points separating them from whoever is one place above, 0 on a tie.
-    /// Absent for the leader.
+    /// Points separating them from the next score up. Absent for the leaders.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub behind: Option<u64>,
+    /// The position of whoever has that next score up, which a tie can put
+    /// more than one above theirs. Absent for the leaders.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_position: Option<usize>,
+    /// Whether someone else is on the same score
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub tied: bool,
 }
 
 type CorrectnessSlideSummary = (usize, usize);
@@ -179,8 +200,8 @@ impl Leaderboard {
         // snapshot ranks them the same way.
         scores_descending.sort_by_key(|(id, points)| (std::cmp::Reverse(*points), *id));
 
-        for (position, (id, _)) in scores_descending.iter().enumerate() {
-            if let Some(slot) = self.score_and_position.get_mut(id) {
+        for (id, _, position) in with_positions(&scores_descending) {
+            if let Some(slot) = self.score_and_position.get_mut(&id) {
                 slot.1 = position;
             }
         }
@@ -349,14 +370,22 @@ impl Leaderboard {
     /// or `None` if the player has no recorded scores
     pub fn score(&self, watcher_id: Id) -> Option<ScoreMessage> {
         let (points, position) = self.score_and_position.get(&watcher_id)?;
-        let behind = position
+        // A position is the index of the first entry sharing it, so the entry
+        // before it has the next score up.
+        let above = position
             .checked_sub(1)
-            .and_then(|above| self.scores_descending.get(above))
-            .map(|(_, above)| above.saturating_sub(*points));
+            .and_then(|index| self.scores_descending.get(index))
+            .and_then(|(id, _)| self.score_and_position.get(id));
+        let tied = self
+            .scores_descending
+            .get(position + 1)
+            .is_some_and(|(_, next)| next == points);
         Some(ScoreMessage {
             points: *points,
             position: *position,
-            behind,
+            behind: above.map(|(above_points, _)| above_points.saturating_sub(*points)),
+            next_position: above.map(|(_, above_position)| *above_position),
+            tied,
         })
     }
 }
@@ -427,15 +456,25 @@ mod tests {
 
         leaderboard.add_scores(&[(id1, 100), (id2, 100)]);
 
-        // Both should have same score but different positions
         assert_eq!(leaderboard.score(id1).unwrap().points, 100);
         assert_eq!(leaderboard.score(id2).unwrap().points, 100);
 
-        // Positions should be consecutive (0 and 1)
-        let pos1 = leaderboard.score(id1).unwrap().position;
-        let pos2 = leaderboard.score(id2).unwrap().position;
-        assert_ne!(pos1, pos2);
-        assert!(pos1 <= 1 && pos2 <= 1);
+        for id in [id1, id2] {
+            let score = leaderboard.score(id).unwrap();
+            assert_eq!(score.position, 0);
+            assert!(score.tied);
+            assert_eq!(score.behind, None);
+            assert_eq!(score.next_position, None);
+        }
+
+        // The place the tie took up is skipped.
+        let id3 = Id::new();
+        leaderboard.add_scores(&[(id3, 60)]);
+        let third = leaderboard.score(id3).unwrap();
+        assert_eq!(third.position, 2);
+        assert_eq!(third.behind, Some(40));
+        assert_eq!(third.next_position, Some(0));
+        assert!(!third.tied);
     }
 
     #[test]
@@ -625,10 +664,15 @@ mod tests {
             points: 150,
             position: 2,
             behind: Some(40),
+            next_position: Some(0),
+            tied: true,
         };
 
         let serialized = serde_json::to_string(&score_msg).unwrap();
-        assert_eq!(serialized, r#"{"points":150,"position":2,"behind":40}"#);
+        assert_eq!(
+            serialized,
+            r#"{"points":150,"position":2,"behind":40,"next_position":0,"tied":true}"#
+        );
     }
 
     #[test]
@@ -644,7 +688,7 @@ mod tests {
         let behind = |id| leaderboard.score(id).unwrap().behind;
         assert_eq!(behind(leader), None);
         assert_eq!(behind(tied), Some(50));
-        assert_eq!(behind(also_tied), Some(0));
+        assert_eq!(behind(also_tied), Some(50));
         assert_eq!(behind(last), Some(50));
 
         let serialized = serde_json::to_string(&leaderboard.score(leader)).unwrap();
