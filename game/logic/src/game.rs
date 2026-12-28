@@ -647,6 +647,9 @@ pub enum UpdateMessage<'a> {
     Summary(SummaryMessage<'a>),
     /// Inform player to find a team (team games only)
     FindTeam(&'a str),
+    /// (PLAYER ONLY): the names of the others on the player's team, sent ahead
+    /// of [`UpdateMessage::FindTeam`].
+    Teammates(Vec<&'a str>),
     /// Confirm a teammate was added to the player's selection (response to
     /// [`IncomingPlayerMessage::SearchTeammate`] when exactly one match found).
     TeammateSelected {
@@ -858,6 +861,19 @@ impl Game {
             })
             .map_or(player, |(_, member)| member);
         recap.entry_for(answerer, points)
+    }
+
+    /// Tells `player` who else is on their team, if teams have been formed.
+    fn send_teammates<F: TunnelFinder>(&self, player: Id, tunnel_finder: F) {
+        let Some(members) = self.team_manager.as_ref().and_then(|teams| teams.team_members(player)) else {
+            return;
+        };
+        let names = members
+            .into_iter()
+            .filter(|member| *member != player)
+            .filter_map(|member| self.names.get_name(&member))
+            .collect();
+        Watchers::send_message(&UpdateMessage::Teammates(names).into(), player, tunnel_finder);
     }
 
     /// Every finished slide from `player`'s side, for [`SyncMessage::Recap`].
@@ -1089,15 +1105,21 @@ impl Game {
                     self.options.profanity,
                 );
                 self.state = State::TeamDisplay;
+                for (player, _, _) in self.watchers.specific_iter(ValueKind::Player, &tunnel_finder) {
+                    self.send_teammates(player, &tunnel_finder);
+                }
+                let team_names = self
+                    .team_manager
+                    .as_ref()
+                    .and_then(TeamManager::team_names)
+                    .unwrap_or_default();
                 self.watchers.announce_with(
                     |id, kind| {
                         Some(match kind {
                             ValueKind::Player => {
                                 UpdateMessage::FindTeam(self.watchers.get_team_name(id).unwrap_or_default()).into()
                             }
-                            ValueKind::Host => {
-                                UpdateMessage::TeamDisplay(team_manager.team_names().unwrap_or_default()).into()
-                            }
+                            ValueKind::Host => UpdateMessage::TeamDisplay(team_names.clone()).into(),
                             ValueKind::Unassigned => {
                                 return None;
                             }
@@ -1433,6 +1455,14 @@ impl Game {
         if let Some(team_manager) = &mut self.team_manager
             && let Some(name) = team_manager.add_player(watcher, &mut self.watchers)
         {
+            // Whoever is still looking for this team hears of its new member.
+            let looking = matches!(self.state, State::TeamDisplay);
+            let members = team_manager.team_members(watcher).unwrap_or_default();
+            for member in members {
+                if looking || member == watcher {
+                    self.send_teammates(member, &tunnel_finder);
+                }
+            }
             Watchers::send_message(&UpdateMessage::FindTeam(&name).into(), watcher, &tunnel_finder);
         }
 
@@ -2191,6 +2221,7 @@ impl Game {
             }
             Value::Player(player_value) => {
                 if let PlayerValue::Team { team_name, team_id: _ } = player_value {
+                    self.send_teammates(watcher_id, &tunnel_finder);
                     Watchers::send_message(&UpdateMessage::FindTeam(team_name).into(), watcher_id, &tunnel_finder);
                 }
                 let player_name = self.names.get_name(&watcher_id).unwrap_or_default().to_owned();
@@ -3652,6 +3683,69 @@ mod tests {
             game.update_session(unassigned_id, TestTick::default(), tunnel_finder),
             Reconnect::Reclaimed
         );
+    }
+
+    /// Everyone on a team hears who else is on it: as the teams are shown, when
+    /// they come back, and when somebody joins late.
+    #[test]
+    fn test_players_are_told_their_teammates() {
+        let options = Options {
+            teams: Some(TeamOptions {
+                size: 4,
+                assign_random: true,
+            }),
+            ..Default::default()
+        };
+        let mut game = Game::new(create_test_fuiz(), options, crate::watcher::Id::new(), &test_settings());
+
+        let players = [(); 3].map(|()| (crate::watcher::Id::new(), MockTunnel::new()));
+        let [(ann, ann_tunnel), (ben, ben_tunnel), (late, late_tunnel)] = &players;
+        let tunnel_finder = |id: crate::watcher::Id| {
+            players
+                .iter()
+                .find(|(player, _)| *player == id)
+                .map(|(_, tunnel)| tunnel.clone())
+        };
+        let teammates = |tunnel: &MockTunnel| {
+            tunnel
+                .messages
+                .lock()
+                .unwrap()
+                .drain(..)
+                .filter(|message| message.contains("Teammates"))
+                .collect::<Vec<_>>()
+        };
+
+        for (id, name) in [(*ann, "Ann"), (*ben, "Ben")] {
+            assert!(game.add_unassigned(id, TestTick::default(), tunnel_finder).is_ok());
+            assert!(game.assign_player_name(id, name, test_now(), tunnel_finder).is_ok());
+        }
+        assert_eq!(teammates(ann_tunnel), Vec::<String>::new());
+        assert_eq!(teammates(ben_tunnel), Vec::<String>::new());
+
+        game.play(|_, _| {}, TestTick::default(), tunnel_finder);
+        assert_eq!(teammates(ann_tunnel), [r#"{"Game":{"Teammates":["Ben"]}}"#]);
+        assert_eq!(teammates(ben_tunnel), [r#"{"Game":{"Teammates":["Ann"]}}"#]);
+
+        let _ = game.update_session(*ann, TestTick::default(), tunnel_finder);
+        assert_eq!(teammates(ann_tunnel), [r#"{"Game":{"Teammates":["Ben"]}}"#]);
+
+        assert!(game.add_unassigned(*late, TestTick::default(), tunnel_finder).is_ok());
+        assert!(
+            game.assign_player_name(*late, "Late", test_now(), tunnel_finder)
+                .is_ok()
+        );
+        for (tunnel, names) in [
+            (ann_tunnel, ["Ben", "Late"]),
+            (ben_tunnel, ["Ann", "Late"]),
+            (late_tunnel, ["Ann", "Ben"]),
+        ] {
+            let told = teammates(tunnel);
+            assert_eq!(told.len(), 1);
+            for name in names {
+                assert!(told[0].contains(name), "{told:?} misses {name}");
+            }
+        }
     }
 
     #[test]

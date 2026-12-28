@@ -135,8 +135,12 @@ impl From<LeaderboardSerde> for Leaderboard {
 pub struct ScoreMessage {
     /// Total points earned by the player or team
     pub points: u64,
-    /// Current position in the leaderboard (1-indexed)
+    /// Current position in the leaderboard, counted from 0
     pub position: usize,
+    /// Points separating them from whoever is one place above, 0 on a tie.
+    /// Absent for the leader.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub behind: Option<u64>,
 }
 
 type CorrectnessSlideSummary = (usize, usize);
@@ -345,9 +349,14 @@ impl Leaderboard {
     /// or `None` if the player has no recorded scores
     pub fn score(&self, watcher_id: Id) -> Option<ScoreMessage> {
         let (points, position) = self.score_and_position.get(&watcher_id)?;
+        let behind = position
+            .checked_sub(1)
+            .and_then(|above| self.scores_descending.get(above))
+            .map(|(_, above)| above.saturating_sub(*points));
         Some(ScoreMessage {
             points: *points,
             position: *position,
+            behind,
         })
     }
 }
@@ -615,11 +624,31 @@ mod tests {
         let score_msg = ScoreMessage {
             points: 150,
             position: 2,
+            behind: Some(40),
         };
 
         let serialized = serde_json::to_string(&score_msg).unwrap();
-        assert!(serialized.contains("150"));
-        assert!(serialized.contains('2'));
+        assert_eq!(serialized, r#"{"points":150,"position":2,"behind":40}"#);
+    }
+
+    #[test]
+    fn test_score_says_how_far_behind_the_next_place() {
+        let mut leaderboard = Leaderboard::default();
+        let mut ids = [Id::new(), Id::new(), Id::new(), Id::new()];
+        // Ties are ordered by id.
+        ids.sort();
+        let [tied, also_tied, leader, last] = ids;
+
+        leaderboard.add_scores(&[(tied, 50), (also_tied, 50), (leader, 100), (last, 0)]);
+
+        let behind = |id| leaderboard.score(id).unwrap().behind;
+        assert_eq!(behind(leader), None);
+        assert_eq!(behind(tied), Some(50));
+        assert_eq!(behind(also_tied), Some(0));
+        assert_eq!(behind(last), Some(50));
+
+        let serialized = serde_json::to_string(&leaderboard.score(leader)).unwrap();
+        assert_eq!(serialized, r#"{"points":100,"position":0}"#);
     }
 
     #[cfg(feature = "serializable")]
