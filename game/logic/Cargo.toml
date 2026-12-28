@@ -55,6 +55,10 @@ ciborium = "0.2"   # CBOR, to compare persisted state the way the worker stores 
 
 # Both rebuild games from persisted state, which only exists with persistence on.
 [[test]]
+name = "presentation"
+required-features = ["serializable"]
+
+[[test]]
 name = "wal_replay"
 required-features = ["serializable"]
 

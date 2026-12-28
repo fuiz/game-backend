@@ -181,11 +181,52 @@ pub struct AutoAdvanceAlarm {
     epoch: u64,
 }
 
+/// Longest value [`Presentation`] accepts, in bytes.
+const MAX_PRESENTATION_VALUE_LENGTH: usize = 24;
+
+/// Checks that a presentation value is a short name, like `chess`. It is
+/// relayed to every participant, so nothing longer or stranger gets through.
+fn validate_presentation_value(value: Option<&str>) -> garde::Result {
+    match value {
+        None => Ok(()),
+        Some(name)
+            if (1..=MAX_PRESENTATION_VALUE_LENGTH).contains(&name.len())
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') =>
+        {
+            Ok(())
+        }
+        Some(_) => Err(garde::Error::new(format!(
+            "must be 1 to {MAX_PRESENTATION_VALUE_LENGTH} lowercase letters, digits or hyphens"
+        ))),
+    }
+}
+
+/// How the game looks, chosen by the host for every screen in it.
+///
+/// Only for choices the screens must agree on: a player told to "pick the
+/// knight" needs the knight the host sees. What suits one viewer, like a dark
+/// theme, stays on their device.
+///
+/// The values are names the clients give meaning to. The server only bounds
+/// and relays them, so a client can add a symbol set without a server release,
+/// and one it doesn't know falls back to its default. A new kind of choice is
+/// a new field here.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, Validate)]
+#[garde(context(crate::settings::Settings))]
+#[serde(default)]
+pub struct Presentation {
+    /// The set of symbols that mark answers. `None` leaves it to the client.
+    #[garde(custom(|value: &Option<String>, _| validate_presentation_value(value.as_deref())))]
+    pub symbols: Option<String>,
+}
+
 /// Global configuration options for the game session
 ///
 /// These options affect the overall behavior of the game, including
 /// name generation, answer visibility, leaderboard display, and team formation.
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, Default, Validate)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default, Validate)]
 #[garde(context(crate::settings::Settings))]
 pub struct Options {
     /// Style for automatically generated player names (None means players choose their own)
@@ -211,6 +252,10 @@ pub struct Options {
     #[garde(dive)]
     #[serde(default)]
     auto_advance: AutoAdvance,
+    /// How the game looks on every screen in it.
+    #[garde(dive)]
+    #[serde(default)]
+    presentation: Presentation,
 }
 
 impl Options {
@@ -226,6 +271,13 @@ impl Options {
     #[must_use]
     pub fn with_auto_advance(mut self, auto_advance: AutoAdvance) -> Self {
         self.auto_advance = auto_advance;
+        self
+    }
+
+    /// Builder-style override for the presentation.
+    #[must_use]
+    pub fn with_presentation(mut self, presentation: Presentation) -> Self {
+        self.presentation = presentation;
         self
     }
 }
@@ -652,6 +704,9 @@ pub enum SyncMessage<'a> {
     },
     /// Sync metadata about the game state
     Metainfo(MetainfoMessage),
+    /// How the game looks. Sent before anything else, to everyone, so that no
+    /// screen is drawn without it.
+    Presentation(&'a Presentation),
     /// Sync game summary information
     Summary(SummaryMessage<'a>),
     /// Participant is not allowed to join
@@ -700,7 +755,7 @@ pub enum SummaryMessage<'a> {
         /// The game configuration that was played
         config: &'a Fuiz,
         /// Game options that were used
-        options: Options,
+        options: &'a Options,
     },
 }
 
@@ -989,7 +1044,6 @@ impl Game {
             },
             leaderboard: Leaderboard::default(),
             state: State::WaitingScreen,
-            options,
             team_manager: options.teams.map(|TeamOptions { size, assign_random }| {
                 TeamManager::new(size, assign_random, options.random_names.unwrap_or_default())
             }),
@@ -998,6 +1052,7 @@ impl Game {
             auto_advance_epoch: 0,
             auto_advance_pending: None,
             recap: Vec::new(),
+            options,
         }
     }
 
@@ -1192,7 +1247,7 @@ impl Game {
                                 .as_ref()
                                 .map_or(vec![], |tm| tm.team_assignments(&self.names)),
                             config: &self.fuiz_config,
-                            options: self.options,
+                            options: &self.options,
                         }
                     })
                     .into(),
@@ -1243,6 +1298,15 @@ impl Game {
         for watcher in watchers {
             Watchers::remove_watcher_session(watcher, &tunnel_finder);
         }
+    }
+
+    /// Tells a participant how the game looks, ahead of their first screen.
+    fn send_presentation<F: TunnelFinder>(&self, watcher: Id, tunnel_finder: F) {
+        Watchers::send_state(
+            &SyncMessage::Presentation(&self.options.presentation).into(),
+            watcher,
+            tunnel_finder,
+        );
     }
 
     /// Sends metadata information to a player about the game
@@ -1502,6 +1566,7 @@ impl Game {
         }
 
         self.watchers.add_watcher(watcher, Value::Unassigned)?;
+        self.send_presentation(watcher, &tunnel_finder);
         self.handle_unassigned(watcher, tick, tunnel_finder);
 
         Ok(())
@@ -1987,7 +2052,7 @@ impl Game {
                             .as_ref()
                             .map_or(vec![], |tm| tm.team_assignments(&self.names)),
                         config: &self.fuiz_config,
-                        options: self.options,
+                        options: &self.options,
                     }
                 })
                 .into(),
@@ -2099,6 +2164,8 @@ impl Game {
         {
             current_slide.state.mark_watcher_returned(watcher_id);
         }
+
+        self.send_presentation(watcher_id, &tunnel_finder);
 
         // Re-fetch as a ref now that mutations are done, with no clone.
         let Some(watcher_value) = self.watchers.get_watcher_value_ref(watcher_id) else {
@@ -2261,6 +2328,7 @@ mod tests {
             teams: None,
             profanity: Profanity::Censor,
             auto_advance: AutoAdvance::default(),
+            presentation: Presentation::default(),
         };
 
         let json = serde_json::to_string(&game_options).unwrap();
@@ -2285,6 +2353,7 @@ mod tests {
             teams: Some(team_options),
             profanity: Profanity::Censor,
             auto_advance: AutoAdvance::default(),
+            presentation: Presentation::default(),
         };
 
         let json = serde_json::to_string(&game_options).unwrap();
@@ -2338,6 +2407,7 @@ mod tests {
             teams: None,
             profanity: Profanity::Censor,
             auto_advance: AutoAdvance::default(),
+            presentation: Presentation::default(),
         };
         let host_id = crate::watcher::Id::new();
 
@@ -2364,6 +2434,7 @@ mod tests {
             teams: Some(team_options),
             profanity: Profanity::Censor,
             auto_advance: AutoAdvance::default(),
+            presentation: Presentation::default(),
         };
         let host_id = crate::watcher::Id::new();
 
@@ -3844,13 +3915,14 @@ mod tests {
         assert!(json.contains("Player"));
         assert!(json.contains("points"));
 
+        let options = Options::default();
         let host_summary = SummaryMessage::Host {
             stats: vec![(5, 10), (3, 8)],
             player_count: 15,
             results: vec![],
             team_mapping: vec![],
             config: &fuiz,
-            options: Options::default(),
+            options: &options,
         };
         let json = serde_json::to_string(&host_summary).unwrap();
         assert!(json.contains("Host"));
@@ -4587,6 +4659,7 @@ mod tests {
             }),
             profanity: Profanity::Censor,
             auto_advance: AutoAdvance::default(),
+            presentation: Presentation::default(),
         };
         assert!(valid_options.validate_with(&test_settings()).is_ok());
 
@@ -4600,6 +4673,7 @@ mod tests {
             }),
             profanity: Profanity::Censor,
             auto_advance: AutoAdvance::default(),
+            presentation: Presentation::default(),
         };
         assert!(invalid_options.validate_with(&test_settings()).is_err());
     }

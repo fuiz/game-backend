@@ -357,7 +357,7 @@ fn replay_reproduces_random_team_formation() {
     )
     .expect("team options deserialize");
 
-    let mut session = Session::new(quiz(1), teamed, host);
+    let mut session = Session::new(quiz(1), teamed.clone(), host);
     for index in 0..9 {
         session.join(index);
     }
@@ -430,7 +430,7 @@ fn replay_reproduces_random_player_names() {
     )
     .expect("random-name options deserialize");
 
-    let mut session = Session::new(quiz(1), named, host);
+    let mut session = Session::new(quiz(1), named.clone(), host);
     for _ in 0..20 {
         let player = common::new_id();
         session.record(Event::Joined(player));
