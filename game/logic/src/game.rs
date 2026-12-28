@@ -984,7 +984,7 @@ impl Game {
             .team_manager
             .as_ref()
             .and_then(teams::TeamManager::rosters)
-            .map(|teams| {
+            .map_or_default(|teams| {
                 teams
                     .map(|(name, members)| TeamRoster {
                         name,
@@ -997,8 +997,7 @@ impl Game {
                             .collect(),
                     })
                     .collect_vec()
-            })
-            .unwrap_or_default();
+            });
 
         Watchers::send_message(&UpdateMessage::TeamRosters(rosters).into(), host_id, tunnel_finder);
     }
