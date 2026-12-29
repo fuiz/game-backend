@@ -480,6 +480,7 @@ fn run(seed: u64, steps: usize) -> Result<Vec<u8>, String> {
                 IncomingMessage::Host(IncomingHostMessage::Kick(format!("P{}", rng.usize(..=names.max(1))))),
             ),
             96..98 => Event::Received(host, IncomingMessage::Host(IncomingHostMessage::RequestResponses)),
+            98 if rng.usize(..10) == 0 => Event::Received(host, IncomingMessage::Host(IncomingHostMessage::End)),
             _ => Event::Received(host, IncomingMessage::Host(IncomingHostMessage::Index(rng.usize(..8)))),
         };
 

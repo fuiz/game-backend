@@ -142,6 +142,9 @@ pub struct State {
     // Runtime State
     /// The shared board, in the order ideas arrived
     ideas: Vec<String>,
+    /// How many ideas on the board each player put there.
+    #[cfg_attr(feature = "serializable", serde(default))]
+    ideas_by: FxHashMap<Id, usize>,
     /// Lowercased ideas already on the board, so near-duplicates don't pile up
     seen_ideas: FxHashSet<String>,
     /// Players who have contributed at least one idea
@@ -157,11 +160,17 @@ pub struct State {
 }
 
 impl SlideConfig {
+    /// An idea as the board keeps it.
+    fn trimmed_idea(&self, idea: &str) -> String {
+        idea.trim().chars().take(self.max_idea_length).collect()
+    }
+
     /// Creates a new runtime state from this configuration
     pub fn to_state(&self) -> State {
         State {
             config: self.clone(),
             ideas: Vec::new(),
+            ideas_by: FxHashMap::default(),
             seen_ideas: FxHashSet::default(),
             idea_submitters: FxHashSet::default(),
             user_answers: FxHashMap::default(),
@@ -303,6 +312,10 @@ pub enum SyncMessage<'a> {
         max_ideas: usize,
         /// Maximum length of an idea
         max_idea_length: usize,
+        /// (PLAYER ONLY): how many ideas on the board are this player's, absent
+        /// until they have contributed
+        #[serde(skip_serializing_if = "Option::is_none")]
+        own_ideas: Option<usize>,
         /// Number of players who have already contributed
         answered_count: usize,
     },
@@ -380,6 +393,11 @@ impl AnswerHandler<Vec<usize>> for State {
 
     fn answers_count_message(count: usize) -> crate::UpdateMessage<'static> {
         UpdateMessage::AnswersCount(count).into()
+    }
+
+    fn forget_answer(&mut self, id: Id) {
+        self.user_answers.remove(&id);
+        self.idea_submitters.remove(&id);
     }
 
     /// During [`Phase::Ideas`] the live tally counts contributors rather than
@@ -589,6 +607,7 @@ impl State {
         index: usize,
         count: usize,
     ) {
+        self.start_timer_at(tick.now());
         watchers.announce(
             &UpdateMessage::SlideAnnouncement {
                 index,
@@ -632,7 +651,7 @@ impl State {
             if self.ideas.len() >= MAX_IDEAS_TOTAL {
                 break;
             }
-            let trimmed: String = idea.trim().chars().take(self.config.max_idea_length).collect();
+            let trimmed = self.config.trimmed_idea(&idea);
             if trimmed.is_empty() {
                 continue;
             }
@@ -697,13 +716,16 @@ impl State {
     }
 
     /// Synchronization message for a newly connected watcher.
-    pub fn state_message(&self, now: Timestamp, index: usize, count: usize) -> SyncMessage<'_> {
+    pub fn state_message(&self, now: Timestamp, watcher_id: Id, index: usize, count: usize) -> SyncMessage<'_> {
         match self.state() {
             Phase::Unstarted => SyncMessage::SlideAnnouncement {
                 index,
                 count,
                 points_awarded: self.config.points_awarded,
-                duration: self.config.introduce_slide,
+                duration: self
+                    .config
+                    .introduce_slide
+                    .map(|duration| duration.saturating_sub(self.elapsed(now))),
             },
             Phase::Question => SyncMessage::QuestionAnnouncement {
                 index,
@@ -727,6 +749,10 @@ impl State {
                 ideas: self.ideas.iter().map(String::as_str).collect_vec(),
                 max_ideas: self.config.max_ideas_per_player,
                 max_idea_length: self.config.max_idea_length,
+                own_ideas: self
+                    .idea_submitters
+                    .contains(&watcher_id)
+                    .then(|| self.ideas_by.get(&watcher_id).copied().unwrap_or(0)),
                 answered_count: get_answered_count(self),
             },
             Phase::Voting => SyncMessage::VotingAnnouncement {
@@ -790,11 +816,23 @@ impl State {
         watchers: &Watchers,
         tunnel_finder: F,
     ) -> bool {
-        let added = self.accept_ideas(ideas);
-        if added.is_empty() && !self.idea_submitters.contains(&watcher_id) {
+        let usable = ideas.into_iter().filter(|idea| !idea.trim().is_empty()).collect_vec();
+        if usable.is_empty() && !self.idea_submitters.contains(&watcher_id) {
             // Nothing usable arrived, so the player still owes the room an idea.
             return false;
         }
+
+        // An idea someone else had first adds nothing to the board, but its
+        // player has had their turn all the same.
+        let given = self.ideas_by.get(&watcher_id).copied().unwrap_or(0);
+        let fresh = usable
+            .into_iter()
+            .filter(|idea| !self.seen_ideas.contains(&self.config.trimmed_idea(idea).to_lowercase()))
+            .unique_by(|idea| self.config.trimmed_idea(idea).to_lowercase())
+            .take(self.config.max_ideas_per_player.saturating_sub(given))
+            .collect_vec();
+        let added = self.accept_ideas(fresh);
+        *self.ideas_by.entry(watcher_id).or_default() += added.len();
 
         for index in added {
             watchers.announce_specific(
@@ -1038,5 +1076,14 @@ mod tests {
         let state = config().to_state();
         assert!(!state.is_correct_answer(&vec![0]));
         assert_eq!(state.max_points(), 0);
+    }
+
+    #[cfg(feature = "serializable")]
+    #[test]
+    fn a_game_saved_before_ideas_were_counted_per_player_still_loads() {
+        let mut saved = serde_json::to_value(config().to_state()).unwrap();
+        assert!(saved.as_object_mut().unwrap().remove("ideas_by").is_some());
+        let state: State = serde_json::from_value(saved).unwrap();
+        assert!(state.ideas_by.is_empty());
     }
 }

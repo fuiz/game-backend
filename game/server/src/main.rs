@@ -2,6 +2,7 @@
 
 mod clashmap;
 mod game_manager;
+mod session;
 mod tick;
 
 use actix_web::{
@@ -27,13 +28,8 @@ use game_manager::GameManager;
 use garde::Validate;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::{
-    sync::{
-        Arc, OnceLock,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::Duration,
-};
+use session::Session;
+use std::time::Duration;
 
 extern crate pretty_env_logger;
 #[macro_use]
@@ -60,48 +56,14 @@ impl Default for ServerConfig {
     }
 }
 
-/// A WebSocket session wrapper.
-#[derive(Clone)]
-pub struct Session {
-    session: actix_ws::Session,
-}
+/// How long a connection may go without a word, answers to pings included,
+/// before it counts as gone. A phone on a poor network easily takes several
+/// seconds to answer one.
+const SILENCE_LIMIT: Duration = Duration::from_secs(30);
 
-impl Session {
-    /// Creates a new session from an actix WebSocket session.
-    pub fn new(session: actix_ws::Session) -> Self {
-        Self { session }
-    }
-}
-
-type MessageScheduler = Box<dyn Fn(fuiz::AlarmMessage, Duration)>;
-
-impl fuiz::session::Tunnel for Session {
-    fn send_message(&self, message: &fuiz::UpdateMessage) {
-        let mut session = self.session.clone();
-
-        let message = serde_json::to_string(message).expect("message should be serializable");
-
-        actix_web::rt::spawn(async move {
-            let _ = session.text(message).await;
-        });
-    }
-
-    fn send_state(&self, state: &fuiz::SyncMessage) {
-        let mut session = self.session.clone();
-
-        let message = serde_json::to_string(state).expect("message should be serializable");
-
-        actix_web::rt::spawn(async move {
-            let _ = session.text(message).await;
-        });
-    }
-
-    fn close(self) {
-        actix_web::rt::spawn(async move {
-            let _ = self.session.close(None).await;
-        });
-    }
-}
+/// Minutes a game waits with nobody connected before it is dropped. The hosted
+/// server waits as long.
+const DESERTED_MINUTES: u32 = 60;
 
 struct AppState {
     game_manager: GameManager,
@@ -134,15 +96,21 @@ async fn add(data: Data<AppState>, request: web::Json<GameRequest>) -> impl Resp
 
     // Stale Detection
     actix_web::rt::spawn(async move {
+        let mut deserted_minutes = 0;
         loop {
             actix_web::rt::time::sleep(Duration::from_mins(1)).await;
-            match data.game_manager.is_game_done(game_id) {
-                Ok(false) => {}
-                Ok(true) => {
-                    info!("clearing, {game_id}");
-                    data.game_manager.remove_game(game_id);
-                }
-                _ => break,
+            let Ok(done) = data.game_manager.is_game_done(game_id) else {
+                break;
+            };
+            if matches!(data.game_manager.is_deserted(game_id), Ok(true)) {
+                deserted_minutes += 1;
+            } else {
+                deserted_minutes = 0;
+            }
+            if done || deserted_minutes >= DESERTED_MINUTES {
+                info!("clearing, {game_id}");
+                data.game_manager.remove_game(game_id);
+                break;
             }
         }
     });
@@ -159,157 +127,76 @@ async fn alive(data: web::Data<AppState>, game_id: web::Path<GameId>) -> impl Re
     data.game_manager.exists(game_id.into_inner()).is_ok().to_string()
 }
 
-fn websocket_heartbeat_verifier(mut session: actix_ws::Session) -> impl Fn(bytes::Bytes) -> bool {
-    let latest_value = Arc::new(AtomicU64::new(0));
-
-    let sender_latest_value = latest_value.clone();
+/// Has a game hear `alarm` once `delay` has passed.
+fn schedule_alarm(data: Data<AppState>, game_id: GameId, alarm: fuiz::AlarmMessage, delay: Duration) {
     actix_web::rt::spawn(async move {
-        loop {
-            actix_web::rt::time::sleep(Duration::from_secs(5)).await;
-            let new_value = fastrand::u64(0..u64::MAX);
-            sender_latest_value.store(new_value, Ordering::SeqCst);
-            if session.ping(&new_value.to_ne_bytes()).await.is_err() {
-                break;
-            }
-        }
+        actix_web::rt::time::sleep(delay).await;
+        let _ = data.game_manager.receive_alarm(game_id, &alarm, |alarm, delay| {
+            schedule_alarm(data.clone(), game_id, alarm, delay);
+        });
     });
-
-    move |bytes: bytes::Bytes| {
-        let last_value = latest_value.load(Ordering::SeqCst);
-        if let Ok(actual_bytes) = bytes.into_iter().collect::<Vec<_>>().try_into()
-            && u64::from_ne_bytes(actual_bytes) == last_value
-        {
-            return false;
-        }
-        true
-    }
 }
 
 /// Opens the websocket a host or player plays a game over.
 #[get("/watch/{game_id}/{watcher_id}")]
-#[allow(clippy::too_many_lines)]
 async fn watch(
     data: web::Data<AppState>,
     req: HttpRequest,
     body: web::Payload,
     params: web::Path<(GameId, String)>,
 ) -> Result<HttpResponse, actix_web::Error> {
-    let (response, mut session, mut msg_stream) = actix_ws::handle(&req, body)?;
-
     let (game_id, _) = *params;
 
     data.game_manager.exists(game_id)?;
 
-    let own_session = Session::new(session.clone());
-
-    let mismatch = websocket_heartbeat_verifier(session.clone());
-
-    let data_thread = data.clone();
+    let (response, socket, mut incoming) = actix_ws::handle(&req, body)?;
+    let session = Session::start(socket);
 
     actix_web::rt::spawn(async move {
-        let schedule_thread = data_thread.clone();
-
-        let schedule_message: Arc<OnceLock<MessageScheduler>> = Arc::default();
-
-        let thread_schedule_message = schedule_message.clone();
-
-        let temp_schedule_message = move |alarm_message: fuiz::AlarmMessage, duration: Duration| {
-            let schedule_thread = schedule_thread.clone();
-            let schedule_message = thread_schedule_message.clone();
-            actix_web::rt::spawn(async move {
-                actix_web::rt::time::sleep(duration).await;
-                let _ = schedule_thread
-                    .game_manager
-                    .receive_alarm(game_id, &alarm_message, |alarm, duration| {
-                        schedule_message.get().expect("schedule is unintialized")(alarm, duration);
-                    });
-            });
-        };
-
-        schedule_message
-            .as_ref()
-            .get_or_init(|| Box::new(temp_schedule_message));
-
         let mut watcher_id = None;
-        while let Some(Ok(msg)) = msg_stream.next().await {
+        while let Ok(Some(Ok(message))) = actix_web::rt::time::timeout(SILENCE_LIMIT, incoming.next()).await {
             if data.game_manager.exists(game_id).is_err() {
                 break;
             }
 
-            match msg {
-                actix_ws::Message::Pong(bytes) => {
-                    if mismatch(bytes) {
-                        break;
-                    }
-                }
-                actix_ws::Message::Ping(bytes) => {
-                    if session.pong(&bytes).await.is_err() {
-                        break;
-                    }
-                }
-                actix_ws::Message::Text(s) => {
-                    if let Ok(message) = serde_json::from_str(s.as_ref()) {
-                        match watcher_id {
-                            None => match message {
-                                IncomingMessage::Ghost(IncomingGhostMessage::ClaimId(id)) => {
-                                    data_thread.game_manager.set_tunnel(id, own_session.clone());
-                                    watcher_id = Some(id);
-
-                                    // Reclaims the watcher if it still exists, otherwise
-                                    // re-admits it as a fresh unnamed participant under the
-                                    // same id (e.g. after a kick) so the client is prompted
-                                    // to choose a name rather than left stranded. A full game
-                                    // closes the connection, just like a brand-new join.
-                                    match data_thread.game_manager.rejoin(game_id, id) {
-                                        Err(_) => break,
-                                        Ok(Err(error)) => {
-                                            own_session.send_message(&UpdateMessage::CannotJoin(error).into());
-                                            own_session.clone().close();
-                                        }
-                                        Ok(Ok(())) => {}
-                                    }
+            match message {
+                actix_ws::Message::Pong(_) => {}
+                actix_ws::Message::Ping(bytes) => session.pong(bytes),
+                actix_ws::Message::Text(text) => {
+                    let Ok(message) = serde_json::from_str(text.as_ref()) else {
+                        continue;
+                    };
+                    match (watcher_id, message) {
+                        (None, IncomingMessage::Ghost(request)) => {
+                            let id = match request {
+                                IncomingGhostMessage::ClaimId(id) => id,
+                                IncomingGhostMessage::DemandId => {
+                                    let id = Id::from_rng(&mut tick::SecureRng);
+                                    session.send_message(&UpdateMessage::IdAssign(id).into());
+                                    id
                                 }
-                                IncomingMessage::Ghost(_) => {
-                                    let new_id = Id::from_rng(&mut tick::SecureRng);
-                                    watcher_id = Some(new_id);
+                            };
+                            watcher_id = Some(id);
 
-                                    own_session.send_message(&UpdateMessage::IdAssign(new_id).into());
-
-                                    data_thread.game_manager.set_tunnel(new_id, own_session.clone());
-
-                                    match data_thread.game_manager.add_unassigned(game_id, new_id) {
-                                        Err(_) => {
-                                            own_session.clone().close();
-                                        }
-                                        Ok(Err(error)) => {
-                                            own_session.send_message(&UpdateMessage::CannotJoin(error).into());
-                                            own_session.clone().close();
-                                        }
-                                        Ok(Ok(())) => {}
-                                    }
+                            // Someone removed from the game comes in as a
+                            // newcomer, and may find it locked or full.
+                            match data.game_manager.attach(game_id, id, &session) {
+                                Err(_) => break,
+                                Ok(Err(error)) => {
+                                    session.send_message(&UpdateMessage::CannotJoin(error).into());
+                                    session.clone().close();
                                 }
-                                _ => {}
-                            },
-                            Some(watcher_id) => match message {
-                                IncomingMessage::Ghost(_) => {}
-                                message => {
-                                    let data_thread = data_thread.clone();
-                                    let schedule_message = schedule_message.clone();
-                                    actix_web::rt::spawn(async move {
-                                        let _ = data_thread.game_manager.receive_message(
-                                            game_id,
-                                            watcher_id,
-                                            message,
-                                            |alarm, duration| {
-                                                schedule_message.get().expect("schedule is unintialized")(
-                                                    alarm, duration,
-                                                );
-                                            },
-                                        );
-                                    });
-                                }
-                            },
+                                Ok(Ok(())) => {}
+                            }
                         }
+                        (Some(watcher_id), message) if !matches!(message, IncomingMessage::Ghost(_)) => {
+                            let _ = data
+                                .game_manager
+                                .receive_message(game_id, watcher_id, message, |alarm, delay| {
+                                    schedule_alarm(data.clone(), game_id, alarm, delay);
+                                });
+                        }
+                        _ => {}
                     }
                 }
                 _ => break,
@@ -317,10 +204,9 @@ async fn watch(
         }
 
         if let Some(watcher_id) = watcher_id {
-            let _ = data.game_manager.watcher_left(game_id, watcher_id);
-            data.game_manager.remove_tunnel(watcher_id);
+            data.game_manager.detach(game_id, watcher_id, &session);
         }
-        session.close(None).await.ok();
+        session.close();
     });
 
     Ok(response)

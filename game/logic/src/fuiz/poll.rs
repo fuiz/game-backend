@@ -408,6 +408,7 @@ impl State {
         index: usize,
         count: usize,
     ) {
+        self.start_timer_at(tick.now());
         watchers.announce(
             &UpdateMessage::SlideAnnouncement {
                 index,
@@ -489,7 +490,10 @@ impl State {
                 index,
                 count,
                 points_awarded: self.config.points_awarded,
-                duration: self.config.introduce_slide,
+                duration: self
+                    .config
+                    .introduce_slide
+                    .map(|duration| duration.saturating_sub(self.elapsed(now))),
             },
             Phase::Question => SyncMessage::QuestionAnnouncement {
                 index,

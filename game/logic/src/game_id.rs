@@ -8,6 +8,7 @@ use std::{fmt::Display, num::ParseIntError, str::FromStr};
 
 use enum_map::Enum;
 use serde::{Deserialize, Deserializer, Serialize};
+use thiserror::Error;
 
 /// Minimum value for generated game IDs (in octal: 10000)
 const MIN_VALUE: u16 = 0o10_000;
@@ -68,17 +69,34 @@ impl<'de> Deserialize<'de> for GameId {
     }
 }
 
+/// Why a string is not a game ID
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ParseGameIdError {
+    /// The string is not an octal number that fits
+    #[error(transparent)]
+    NotOctal(#[from] ParseIntError),
+    /// The number is one no game is ever given. Taking it would land on
+    /// whichever game has the first or last ID.
+    #[error("no game has this ID")]
+    OutOfRange,
+}
+
 impl FromStr for GameId {
-    type Err = ParseIntError;
+    type Err = ParseGameIdError;
 
     /// Parses a game ID from an octal string representation
     ///
     /// # Errors
     ///
-    /// Returns a `ParseIntError` if the string cannot be parsed as a valid
-    /// octal number.
+    /// Returns an error if the string is not an octal number, or is outside the
+    /// range IDs are drawn from.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Ok(Self(u16::from_str_radix(s, 8)?))
+        let value = u16::from_str_radix(s, 8)?;
+        if (MIN_VALUE..MAX_VALUE).contains(&value) {
+            Ok(Self(value))
+        } else {
+            Err(ParseGameIdError::OutOfRange)
+        }
     }
 }
 
@@ -151,6 +169,10 @@ mod tests {
         assert!(GameId::from_str("invalid").is_err());
         assert!(GameId::from_str("888").is_err()); // Invalid octal digit
         assert!(GameId::from_str("").is_err());
+        // No game has these. They used to lead to the first and last ones.
+        for code in ["0", "7777", "100000", "177777"] {
+            assert_eq!(GameId::from_str(code), Err(ParseGameIdError::OutOfRange), "{code}");
+        }
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! tracking points earned by players/teams across multiple questions,
 //! maintaining leaderboards, and providing score summaries and statistics.
 
-#[cfg(any(feature = "serializable", test))]
+#[cfg(test)]
 use itertools::Itertools;
 use rustc_hash::FxHashMap;
 #[cfg(feature = "serializable")]
@@ -64,65 +64,23 @@ pub(crate) struct Leaderboard {
 impl From<LeaderboardSerde> for Leaderboard {
     /// Reconstructs the Leaderboard from serialized data
     ///
-    /// This rebuilds all the cached score data from the points earned data,
-    /// which is necessary since the cached fields are not serialized.
+    /// Only the points earned are serialized; the rest follows from them.
     fn from(serde: LeaderboardSerde) -> Self {
-        let total_score_mapping = serde
-            .points_earned
-            .iter()
-            .flat_map(|points_earned| points_earned.iter().copied())
-            .sorted_by_key(|(id, _)| *id)
-            .coalesce(|(id1, points1), (id2, points2)| {
-                if id1 == id2 {
-                    Ok((id1, points1 + points2))
-                } else {
-                    Err(((id1, points1), (id2, points2)))
-                }
-            })
-            .collect::<FxHashMap<_, _>>();
-
-        let previous_total_score_mapping = serde
-            .points_earned
-            .iter()
-            .rev()
-            .skip(1)
-            .rev()
-            .flat_map(|points_earned| points_earned.iter().copied())
-            .sorted_by_key(|(id, _)| *id)
-            .coalesce(|(id1, points1), (id2, points2)| {
-                if id1 == id2 {
-                    Ok((id1, points1 + points2))
-                } else {
-                    Err(((id1, points1), (id2, points2)))
-                }
-            })
-            .collect::<FxHashMap<_, _>>();
-
-        // Same order as `add_scores`: highest first, ties by id.
-        let scores_descending = total_score_mapping
-            .iter()
-            .map(|(id, points)| (*id, *points))
-            .sorted_by_key(|(id, points)| (std::cmp::Reverse(*points), *id))
-            .collect_vec();
-
-        let previous_scores_descending = previous_total_score_mapping
-            .iter()
-            .map(|(id, points)| (*id, *points))
-            .sorted_by_key(|(id, points)| (std::cmp::Reverse(*points), *id))
-            .collect_vec();
-
-        let score_and_position = with_positions(&scores_descending)
-            .map(|(id, points, position)| (id, (points, position)))
-            .collect();
-
-        Leaderboard {
-            points_earned: serde.points_earned,
-            previous_scores_descending,
-            scores_descending,
-            score_and_position,
-            final_summary: once_cell_serde::sync::OnceCell::new(),
-        }
+        Self::from_points_earned(serde.points_earned)
     }
+}
+
+/// Everyone's total over `rounds`: highest first, ties by id, the same order
+/// as [`Leaderboard::add_scores`].
+fn totals_descending(rounds: &[Vec<(Id, u64)>]) -> Vec<(Id, u64)> {
+    let mut totals: FxHashMap<Id, u64> = FxHashMap::default();
+    for (id, points) in rounds.iter().flatten() {
+        let total = totals.entry(*id).or_default();
+        *total = total.saturating_add(*points);
+    }
+    let mut totals: Vec<(Id, u64)> = totals.into_iter().collect();
+    totals.sort_by_key(|(id, points)| (std::cmp::Reverse(*points), *id));
+    totals
 }
 
 /// Pairs each entry of a descending leaderboard with its position, counted
@@ -177,6 +135,34 @@ pub(crate) struct HostSummary {
 }
 
 impl Leaderboard {
+    /// Works out the cached standings from the points earned in each round.
+    fn from_points_earned(points_earned: Vec<Vec<(Id, u64)>>) -> Self {
+        let previous_rounds = &points_earned[..points_earned.len().saturating_sub(1)];
+        let previous_scores_descending = totals_descending(previous_rounds);
+        let scores_descending = totals_descending(&points_earned);
+        let score_and_position = with_positions(&scores_descending)
+            .map(|(id, points, position)| (id, (points, position)))
+            .collect();
+
+        Self {
+            points_earned,
+            previous_scores_descending,
+            scores_descending,
+            score_and_position,
+            final_summary: once_cell_serde::sync::OnceCell::new(),
+        }
+    }
+
+    /// Takes someone who was removed from the game off the standings. Left on
+    /// them, they would be listed without a name and hold up everyone below.
+    pub fn remove(&mut self, id: Id) {
+        let mut points_earned = std::mem::take(&mut self.points_earned);
+        for round in &mut points_earned {
+            round.retain(|(earner, _)| *earner != id);
+        }
+        *self = Self::from_points_earned(points_earned);
+    }
+
     /// Adds new scores for a round and updates leaderboard standings
     ///
     /// Processes the scores earned by players in the latest question/round,
@@ -188,7 +174,8 @@ impl Leaderboard {
     /// * `scores` - Slice of (player_id, points_earned) tuples for the round
     pub fn add_scores(&mut self, scores: &[(Id, u64)]) {
         for (id, points) in scores {
-            self.score_and_position.entry(*id).or_default().0 += points;
+            let total = &mut self.score_and_position.entry(*id).or_default().0;
+            *total = total.saturating_add(*points);
         }
 
         let mut scores_descending: Vec<(Id, u64)> = self

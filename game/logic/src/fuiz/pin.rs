@@ -147,7 +147,10 @@ impl Shape {
             Self::Rectangle { x, y, width, height } => {
                 let (left, right) = ordered(*x, x + width);
                 let (top, bottom) = ordered(*y, y + height);
-                point.x >= left && point.x <= right && point.y >= top && point.y <= bottom
+                point.x >= left - EDGE_SLACK
+                    && point.x <= right + EDGE_SLACK
+                    && point.y >= top - EDGE_SLACK
+                    && point.y <= bottom + EDGE_SLACK
             }
             Self::Ellipse {
                 center,
@@ -159,12 +162,16 @@ impl Shape {
                 }
                 let dx = (point.x - center.x) / radius_x;
                 let dy = (point.y - center.y) / radius_y;
-                dx * dx + dy * dy <= 1.0
+                dx * dx + dy * dy <= 1.0 + EDGE_SLACK
             }
             Self::Polygon { points } => contains_in_polygon(points, point),
         }
     }
 }
+
+/// Allowance for rounding at a shape's edge, far below a pixel: `0.1 + 0.2` is
+/// more than 0.3, which would leave out a pin placed exactly on the line.
+const EDGE_SLACK: f64 = 1e-9;
 
 /// Sorts a pair so a shape drawn right-to-left or bottom-to-top still describes
 /// the box the author dragged out.
@@ -455,13 +462,14 @@ impl AnswerHandler<Point> for State {
             let results = self.results();
             watchers.announce_with(
                 |_, kind| {
-                    Some(
+                    // Someone still typing their name would lose that screen.
+                    (kind != ValueKind::Unassigned).then(|| {
                         UpdateMessage::AnswersResults {
                             correct_area: self.config.correct_area.as_ref(),
                             results: matches!(kind, ValueKind::Host).then(|| results.clone()),
                         }
-                        .into(),
-                    )
+                        .into()
+                    })
                 },
                 tunnel_finder,
             );
@@ -578,6 +586,7 @@ impl State {
         index: usize,
         count: usize,
     ) {
+        self.start_timer_at(tick.now());
         watchers.announce(
             &UpdateMessage::SlideAnnouncement {
                 index,
@@ -657,7 +666,10 @@ impl State {
                 index,
                 count,
                 points_awarded: self.config.points_awarded,
-                duration: self.config.introduce_slide,
+                duration: self
+                    .config
+                    .introduce_slide
+                    .map(|duration| duration.saturating_sub(self.elapsed(now))),
                 scored: self.config.correct_area.is_some(),
             },
             Phase::Question => SyncMessage::QuestionAnnouncement {
@@ -851,6 +863,20 @@ mod tests {
         assert!(shape.contains(Point { x: 0.4, y: 0.4 }));
         assert!(!shape.contains(Point { x: 0.19, y: 0.4 }));
         assert!(!shape.contains(Point { x: 0.4, y: 0.51 }));
+    }
+
+    #[test]
+    fn a_pin_exactly_on_the_edge_is_inside() {
+        // 0.1 + 0.2 is a hair over 0.3, and so is the other way round.
+        let shape = Shape::Rectangle {
+            x: 0.3,
+            y: 0.0,
+            width: -0.1,
+            height: 0.3,
+        };
+        assert!(shape.contains(Point { x: 0.1 + 0.2, y: 0.1 }));
+        assert!(shape.contains(Point { x: 0.2, y: 0.1 + 0.2 }));
+        assert!(ellipse(0.5, 0.5, 0.1, 0.1).contains(Point { x: 0.6, y: 0.5 }));
     }
 
     #[test]

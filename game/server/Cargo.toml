@@ -29,6 +29,7 @@ garde-actix-web = "0.13"
 garde = "0.23"
 parking_lot = "0.13"
 bytes = "1.5"
+tokio = { version = "1", features = ["sync"] }
 
 [dev-dependencies]
 figment = { version = "0.10", features = ["test"] }

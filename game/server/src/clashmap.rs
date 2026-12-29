@@ -41,8 +41,8 @@ where
     //     self.0.len()
     // }
 
-    pub fn remove(&self, key: &K) -> Option<(K, V)> {
-        self.0.remove(key)
+    pub fn remove_if(&self, key: &K, condition: impl FnOnce(&V) -> bool) -> Option<(K, V)> {
+        self.0.remove_if(key, |_, value| condition(value))
     }
 
     pub fn _vec(&self) -> Vec<(K, V)> {

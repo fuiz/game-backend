@@ -549,6 +549,9 @@ pub enum IncomingHostMessage {
     /// repeatedly rather than sent once: teams keep changing after they form,
     /// as late joiners are dealt onto them and kicked players drop off.
     RequestTeamRosters,
+    /// End the quiz early: everyone goes to the final results, covering the
+    /// questions whose answers were shown. A question still under way is dropped.
+    End,
 }
 
 /// One player's answer to the current slide, for the host's response list.
@@ -1292,8 +1295,64 @@ impl Game {
                 ),
                 ValueKind::Unassigned => None,
             },
-            tunnel_finder,
+            &tunnel_finder,
         );
+
+        // Whoever is still choosing a name has nothing left to join.
+        for (_, tunnel, _) in self.watchers.specific_iter(ValueKind::Unassigned, &tunnel_finder) {
+            crate::session::Tunnel::send_state(&tunnel, &SyncMessage::NotAllowed.into());
+        }
+    }
+
+    /// Ends the quiz on the host's word, wherever it has got to.
+    ///
+    /// The final results cover the slides that ran to their results; the ones
+    /// after them, which nobody has seen, stay out of what players are sent.
+    fn end<F: TunnelFinder>(&mut self, tick: impl Tick, tunnel_finder: F) {
+        let played = match &mut self.state {
+            State::Done => return,
+            State::WaitingScreen | State::TeamDisplay => 0,
+            State::Leaderboard(index) => *index + 1,
+            State::Slide(current_slide) => {
+                let index = current_slide.index;
+                if current_slide.state.in_last_phase() {
+                    // The host's "Next" from here is what adds up the scores.
+                    let _ = current_slide.state.receive_host_next(
+                        &mut self.leaderboard,
+                        &self.watchers,
+                        self.team_manager.as_ref(),
+                        |_, _| {},
+                        tick,
+                        &tunnel_finder,
+                        index,
+                        self.fuiz_config.len(),
+                    );
+                    if let Some(mut recap) = current_slide.state.recap(index) {
+                        recap.number = self.recap.len() + 1;
+                        self.announce_recap_entry(&recap, &tunnel_finder);
+                        self.recap.push(recap);
+                    }
+                    index + 1
+                } else {
+                    index
+                }
+            }
+        };
+
+        self.fuiz_config.slides.truncate(played);
+        if played > 0 {
+            self.announce_summary(tunnel_finder);
+            return;
+        }
+
+        // Without a single question there are no results to show, and
+        // `state_message` says the same to whoever connects later.
+        self.state = State::Done;
+        for (_, tunnel, kind) in self.watchers.iter_kinds(&tunnel_finder) {
+            if kind != ValueKind::Host {
+                crate::session::Tunnel::send_state(&tunnel, &SyncMessage::NotAllowed.into());
+            }
+        }
     }
 
     /// Marks the game as done and disconnects all players
@@ -1432,6 +1491,22 @@ impl Game {
         Ok(())
     }
 
+    /// Puts a player on a team once teams have formed, and returns its name.
+    /// Whoever is still looking for that team hears of its new member; telling
+    /// the player themselves is up to the caller.
+    fn give_team<F: TunnelFinder>(&mut self, player: Id, tunnel_finder: F) -> Option<String> {
+        let team_manager = self.team_manager.as_mut()?;
+        let name = team_manager.add_player(player, &mut self.watchers)?;
+        if matches!(self.state, State::TeamDisplay) {
+            for member in team_manager.team_members(player).unwrap_or_default() {
+                if member != player {
+                    self.send_teammates(member, &tunnel_finder);
+                }
+            }
+        }
+        Some(name)
+    }
+
     /// Sends messages to the player about their newly assigned name
     ///
     /// This method notifies the player of their name assignment, handles team
@@ -1455,17 +1530,8 @@ impl Game {
         now: crate::time::Timestamp,
         tunnel_finder: F,
     ) {
-        if let Some(team_manager) = &mut self.team_manager
-            && let Some(name) = team_manager.add_player(watcher, &mut self.watchers)
-        {
-            // Whoever is still looking for this team hears of its new member.
-            let looking = matches!(self.state, State::TeamDisplay);
-            let members = team_manager.team_members(watcher).unwrap_or_default();
-            for member in members {
-                if looking || member == watcher {
-                    self.send_teammates(member, &tunnel_finder);
-                }
-            }
+        if let Some(name) = self.give_team(watcher, &tunnel_finder) {
+            self.send_teammates(watcher, &tunnel_finder);
             Watchers::send_message(&UpdateMessage::FindTeam(&name).into(), watcher, &tunnel_finder);
         }
 
@@ -1593,6 +1659,11 @@ impl Game {
         tick: impl Tick,
         tunnel_finder: F,
     ) -> Result<(), watcher::Error> {
+        // Someone already here keeps their name and their score.
+        if self.watchers.has_watcher(watcher) {
+            return self.rejoin(watcher, tick, tunnel_finder);
+        }
+
         if self.locked {
             return Err(watcher::Error::Locked);
         }
@@ -1680,7 +1751,18 @@ impl Game {
         tunnel_finder: F,
     ) {
         match message {
-            IncomingMessage::Unassigned(_) if self.locked => {}
+            // The page behind this has been waiting on the name form since before
+            // the lock, so it needs telling like anyone who arrives after it.
+            IncomingMessage::Unassigned(_) if self.locked => {
+                Watchers::send_message(
+                    &UpdateMessage::CannotJoin(watcher::Error::Locked).into(),
+                    watcher_id,
+                    tunnel_finder,
+                );
+            }
+            IncomingMessage::Host(IncomingHostMessage::End) => {
+                self.end(tick, tunnel_finder);
+            }
             IncomingMessage::Host(IncomingHostMessage::Next(_)) => {
                 self.advance(schedule_message, tick, tunnel_finder);
             }
@@ -2088,6 +2170,7 @@ impl Game {
                     }
                 })
                 .into(),
+                ValueKind::Player if self.fuiz_config.slides.is_empty() => SyncMessage::NotAllowed.into(),
                 ValueKind::Player => SyncMessage::Summary(SummaryMessage::Player {
                     score: if self.options.no_leaderboard {
                         None
@@ -2117,7 +2200,9 @@ impl Game {
             Some(kind) => kind,
         };
 
-        if matches!(kind, ValueKind::Player) {
+        // Someone who had already dropped off is out of the tallies and off the
+        // host's lobby, and must not be taken off twice.
+        if matches!(kind, ValueKind::Player) && self.watchers.is_live(watcher_id) {
             if let State::Slide(current_slide) = &mut self.state {
                 current_slide.state.mark_watcher_left(watcher_id);
             }
@@ -2135,6 +2220,11 @@ impl Game {
         Watchers::send_message(&UpdateMessage::Kicked.into(), watcher_id, &tunnel_finder);
         Watchers::remove_watcher_session(watcher_id, &tunnel_finder);
 
+        if let State::Slide(current_slide) = &mut self.state {
+            current_slide.state.forget_answer(watcher_id);
+        }
+        self.leaderboard.remove(watcher_id);
+
         if let Some(team_manager) = &mut self.team_manager {
             team_manager.remove_player(watcher_id);
         }
@@ -2149,7 +2239,16 @@ impl Game {
     /// The watcher's role is preserved in `mapping` so they can reconnect via
     /// [`Self::update_session`].
     pub fn watcher_left<F: TunnelFinder>(&mut self, watcher_id: Id, tunnel_finder: F) {
+        if !self.watchers.is_live(watcher_id) {
+            return;
+        }
         let kind = self.watchers.get_watcher_value_ref(watcher_id).map(Value::kind);
+        if matches!(kind, Some(ValueKind::Unassigned)) {
+            // Nothing to keep for a page that never gave a name. Kept, each one
+            // would take up a player's place for the rest of the game.
+            self.watchers.remove_watcher(watcher_id);
+            return;
+        }
         if matches!(kind, Some(ValueKind::Player)) {
             if let State::Slide(current_slide) = &mut self.state {
                 current_slide.state.mark_watcher_left(watcher_id);
@@ -2165,6 +2264,11 @@ impl Game {
             }
         }
         self.watchers.watcher_left(watcher_id);
+    }
+
+    /// Whether nobody at all is connected, host included.
+    pub fn is_deserted<F: TunnelFinder>(&self, tunnel_finder: F) -> bool {
+        self.watchers.iter_kinds(tunnel_finder).next().is_none()
     }
 
     /// Updates the session associated with a participant (for reconnection)
@@ -2189,12 +2293,22 @@ impl Game {
         };
 
         // Reconnection: re-add to the live set and let the active slide put
-        // any prior answer back into its live-answered tally.
+        // any prior answer back into its live-answered tally. A phone often
+        // reconnects before its old connection is seen to close; it never left
+        // the tally then, so adding it back would count it twice.
+        let was_live = self.watchers.is_live(watcher_id);
         self.watchers.watcher_returned(watcher_id);
-        if matches!(kind, ValueKind::Player)
+        if !was_live
+            && matches!(kind, ValueKind::Player)
             && let State::Slide(current_slide) = &mut self.state
         {
             current_slide.state.mark_watcher_returned(watcher_id);
+        }
+
+        // Teams form from whoever is connected, so a player who was away then
+        // still needs one.
+        if self.watchers.get_watcher_value_ref(watcher_id) == Some(&Value::Player(PlayerValue::Individual)) {
+            self.give_team(watcher_id, &tunnel_finder);
         }
 
         self.send_presentation(watcher_id, &tunnel_finder);
@@ -2233,7 +2347,7 @@ impl Game {
                     watcher_id,
                     &tunnel_finder,
                 );
-                if matches!(self.state, State::WaitingScreen) {
+                if !was_live && matches!(self.state, State::WaitingScreen) {
                     self.watchers.announce_specific(
                         ValueKind::Host,
                         &UpdateMessage::PlayerJoined(&player_name).into(),
@@ -2252,7 +2366,13 @@ impl Game {
                     &tunnel_finder,
                 );
             }
-            Value::Unassigned if self.locked => {}
+            Value::Unassigned if self.locked => {
+                Watchers::send_message(
+                    &UpdateMessage::CannotJoin(watcher::Error::Locked).into(),
+                    watcher_id,
+                    tunnel_finder,
+                );
+            }
             Value::Unassigned => {
                 self.handle_unassigned(watcher_id, tick, &tunnel_finder);
             }
@@ -2292,6 +2412,9 @@ impl Game {
         }
     }
 }
+
+#[cfg(test)]
+mod room_tests;
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -3057,14 +3180,16 @@ mod tests {
         // Start the question and answer it.
         let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
         game.play(schedule_message, TestTick::default(), tunnel_finder);
-        let screen = game.current_host_screen();
-        game.receive_message(
-            host_id,
-            IncomingMessage::Host(IncomingHostMessage::Next(screen)),
-            schedule_message,
-            TestTick::default(),
-            tunnel_finder,
-        );
+        for _ in 0..2 {
+            let screen = game.current_host_screen();
+            game.receive_message(
+                host_id,
+                IncomingMessage::Host(IncomingHostMessage::Next(screen)),
+                schedule_message,
+                TestTick::default(),
+                tunnel_finder,
+            );
+        }
         game.receive_message(
             player_id,
             IncomingMessage::Player(IncomingPlayerMessage::IndexAnswer(0)),
@@ -3133,6 +3258,7 @@ mod tests {
         };
 
         game.play(schedule_message, TestTick::default(), tunnel_finder);
+        next(&mut game);
         next(&mut game);
         game.receive_message(
             player_id,
@@ -3305,6 +3431,7 @@ mod tests {
         while !matches!(game.state, State::Slide(_)) {
             next(&mut game);
         }
+        next(&mut game);
         next(&mut game);
         game.receive_message(
             ada,
@@ -3749,12 +3876,14 @@ mod tests {
         );
         game.locked = true;
 
-        // Reconnecting reclaims the existing watcher but sends nothing, since it
-        // is still unnamed and the game is now locked.
+        // Reconnecting reclaims the existing watcher, who is still unnamed and
+        // so is told they can't get in any more.
         assert_eq!(
             game.update_session(unassigned_id, TestTick::default(), tunnel_finder),
             Reconnect::Reclaimed
         );
+        let sent = tunnel.messages.lock().unwrap().clone();
+        assert!(sent.last().unwrap().contains(r#"{"CannotJoin":"Locked"}"#), "{sent:?}");
     }
 
     /// Everyone on a team hears who else is on it: as the teams are shown, when
@@ -4413,7 +4542,7 @@ mod tests {
 
         let schedule_message = |_: crate::AlarmMessage, _: std::time::Duration| {};
 
-        // Try to send name request - should be ignored due to lock
+        // Asking for a name now is refused, not left unanswered.
         let name_msg = IncomingMessage::Unassigned(IncomingUnassignedMessage::NameRequest("TestName".to_string()));
         game.receive_message(
             unassigned_id,
@@ -4422,6 +4551,9 @@ mod tests {
             TestTick::default(),
             tunnel_finder,
         );
+
+        let sent = tunnel.messages.lock().unwrap().clone();
+        assert!(sent.last().unwrap().contains(r#"{"CannotJoin":"Locked"}"#), "{sent:?}");
 
         // Should still be unassigned
         let watcher_value = game.watchers.get_watcher_value(unassigned_id);

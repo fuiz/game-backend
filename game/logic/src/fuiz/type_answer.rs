@@ -30,7 +30,7 @@ use super::{
     super::game::IncomingPlayerMessage,
     common::{
         AnswerHandler, PhasedSlide, ProceedFromSlideIntoSlide, QuestionReceiveMessage, SlideCore, SlideStateManager,
-        SlideTimer, impl_slide_core,
+        SlideTimer, get_answered_count, impl_slide_core,
     },
     media::Media,
 };
@@ -233,6 +233,9 @@ pub enum SyncMessage<'a> {
         duration: Option<Duration>,
         /// Whether to accept text answers from players
         accept_answers: bool,
+        /// Number of players who have answered so far, once answers are open
+        #[serde(skip_serializing_if = "Option::is_none")]
+        answered_count: Option<usize>,
     },
     /// Results of the game including correct answers and statistics of how many they got chosen
     AnswersResults {
@@ -252,6 +255,9 @@ pub enum SyncMessage<'a> {
         case_sensitive: bool,
     },
 }
+
+/// Characters kept of a player's answer, unless an accepted answer is longer.
+const MAX_ANSWER_LENGTH: usize = 500;
 
 /// Normalizes an answer string for comparison
 ///
@@ -307,7 +313,19 @@ impl AnswerHandler<String> for State {
     }
 
     fn transform_answer(&self, answer: String) -> String {
+        // The results list every answer to the whole room, so one player can't
+        // be let to send pages of text. One character over the longest accepted
+        // answer keeps a cut answer from turning into a right one.
+        let longest = self
+            .cleaned_answers
+            .iter()
+            .map(|accepted| accepted.chars().count())
+            .max();
+        let limit = MAX_ANSWER_LENGTH.max(longest.unwrap_or(0) + 1);
         clean_answer(&answer, self.config.case_sensitive)
+            .chars()
+            .take(limit)
+            .collect()
     }
 
     fn is_correct_answer(&self, answer: &String) -> bool {
@@ -473,6 +491,7 @@ impl State {
         index: usize,
         count: usize,
     ) {
+        self.start_timer_at(tick.now());
         watchers.announce(
             &UpdateMessage::SlideAnnouncement {
                 index,
@@ -536,7 +555,10 @@ impl State {
                 index,
                 count,
                 points_awarded: self.config.points_awarded,
-                duration: self.config.introduce_slide,
+                duration: self
+                    .config
+                    .introduce_slide
+                    .map(|duration| duration.saturating_sub(self.elapsed(now))),
             },
             Phase::Question => SyncMessage::QuestionAnnouncement {
                 index,
@@ -548,6 +570,7 @@ impl State {
                     .introduce_question
                     .map(|duration| duration.saturating_sub(self.elapsed(now))),
                 accept_answers: false,
+                answered_count: None,
             },
             Phase::Answers => SyncMessage::QuestionAnnouncement {
                 index,
@@ -559,6 +582,7 @@ impl State {
                     .time_limit
                     .map(|duration| duration.saturating_sub(self.elapsed(now))),
                 accept_answers: true,
+                answered_count: Some(get_answered_count(self)),
             },
             Phase::AnswersResults => SyncMessage::AnswersResults {
                 index,
@@ -632,6 +656,9 @@ impl QuestionReceiveMessage for State {
         tick: impl Tick,
         tunnel_finder: F,
     ) {
+        if self.state() != Phase::Answers {
+            return;
+        }
         if let IncomingPlayerMessage::StringAnswer(v) = message {
             self.record_answer_at(watcher_id, v, tick.now());
             self.handle_post_answer(watchers, &tunnel_finder);

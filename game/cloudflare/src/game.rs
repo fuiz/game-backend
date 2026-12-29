@@ -76,7 +76,8 @@ enum AlarmMessage {
     Game(fuiz::AlarmMessage),
 }
 
-/// How long a game with nothing scheduled is kept before it is swept away.
+/// How long a game with nothing scheduled is kept before it is swept away,
+/// and how long between looks at one that people are still sitting in.
 const GAME_EXPIRY: Duration = Duration::from_hours(1);
 
 impl Game {
@@ -187,6 +188,7 @@ impl Game {
         self.state
             .get_websockets()
             .into_iter()
+            .filter(is_open)
             .filter_map(|socket| socket.deserialize_attachment::<watcher::Id>().ok().flatten())
             .collect()
     }
@@ -216,9 +218,34 @@ impl Game {
         |id| {
             self.state
                 .get_websockets_with_tag(&id.to_string())
-                .first()
-                .map(|ws| WebSocketTunnel(ws.to_owned()))
+                .into_iter()
+                .find(is_open)
+                .map(WebSocketTunnel)
         }
+    }
+
+    /// Records that a connection is gone, unless its owner has another. A phone
+    /// changing networks is back before its old connection is seen to close,
+    /// and would otherwise be taken for gone while it plays on.
+    async fn disconnected(&self, ws: &WebSocket) -> Result<()> {
+        let Some(watcher_id) = ws.deserialize_attachment::<watcher::Id>()? else {
+            return Ok(());
+        };
+
+        let replaced = self
+            .state
+            .get_websockets_with_tag(&watcher_id.to_string())
+            .iter()
+            .any(|other| other != ws && is_open(other));
+        if replaced {
+            return Ok(());
+        }
+
+        self.load_state().await;
+
+        self.record(Event::Left(watcher_id)).await?;
+
+        Ok(())
     }
 
     async fn increment_player_count(&self) -> Result<()> {
@@ -255,6 +282,21 @@ impl DurableObject for Game {
 
         match alarm_message_to_be_announced {
             Some(AlarmMessage::DeleteGame) => {
+                // A host talking over one slide, or a full lobby waiting for a
+                // lesson to start, is quiet without being abandoned.
+                let going_on = self
+                    .borrow_game()
+                    .is_some_and(|game| !matches!(game.state, game::State::Done));
+                if going_on && !self.connected().is_empty() {
+                    self.update_alarm(None).await?;
+                    return Response::ok("");
+                }
+
+                // Nothing would answer these any more.
+                for socket in self.state.get_websockets() {
+                    let _ = socket.close::<String>(None, None);
+                }
+
                 self.state.storage().delete_all().await?;
 
                 // The snapshot and the log went with it, so a straggling
@@ -315,14 +357,24 @@ impl DurableObject for Game {
             });
         }
 
-        let WebSocketPair { client, server } = WebSocketPair::new()?;
-
         let claimed_id = req
             .url()?
             .path_segments()
             .and_then(|mut ps| ps.next_back())
             .and_then(|s| watcher::Id::from_str(s).clone().ok())
             .unwrap_or_else(|| watcher::Id::from_rng(&mut SecureRng));
+
+        // Accepting the connection would leave someone with a wrong or an old
+        // code looking at a page that never hears anything. Those who played
+        // can still come back to a finished game for its results.
+        let playable = self
+            .borrow_game()
+            .is_some_and(|game| !matches!(game.state, game::State::Done) || game.watchers.has_watcher(claimed_id));
+        if !playable {
+            return Response::error("Not Found", 404);
+        }
+
+        let WebSocketPair { client, server } = WebSocketPair::new()?;
 
         close_connections_with_tag(&self.state, &claimed_id);
         self.state
@@ -420,16 +472,18 @@ impl DurableObject for Game {
     }
 
     async fn websocket_close(&self, ws: WebSocket, _code: usize, _reason: String, _was_clean: bool) -> Result<()> {
-        let Some(watcher_id) = ws.deserialize_attachment::<watcher::Id>()? else {
-            return Ok(());
-        };
-
-        self.load_state().await;
-
-        self.record(Event::Left(watcher_id)).await?;
-
-        Ok(())
+        self.disconnected(&ws).await
     }
+
+    async fn websocket_error(&self, ws: WebSocket, _error: Error) -> Result<()> {
+        self.disconnected(&ws).await
+    }
+}
+
+/// Whether a socket still takes messages. The runtime goes on listing one
+/// while it closes.
+fn is_open(socket: &WebSocket) -> bool {
+    AsRef::<web_sys::WebSocket>::as_ref(socket).ready_state() == web_sys::WebSocket::OPEN
 }
 
 fn close_connections_with_tag_except_one(state: &State, tag: &watcher::Id, ws: &WebSocket) {

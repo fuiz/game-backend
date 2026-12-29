@@ -405,6 +405,13 @@ impl Watchers {
         Some(value)
     }
 
+    /// Whether a watcher is live: known, and not marked as having left.
+    pub fn is_live(&self, watcher_id: Id) -> bool {
+        self.mapping
+            .get(&watcher_id)
+            .is_some_and(|value| self.reverse_mapping[value.kind()].contains(&watcher_id))
+    }
+
     /// Marks a watcher as live again (e.g. they reconnected). Idempotent.
     pub fn watcher_returned(&mut self, watcher_id: Id) {
         if let Some(v) = self.mapping.get(&watcher_id) {

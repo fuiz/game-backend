@@ -198,6 +198,9 @@ pub fn calculate_slide_score(
 ) -> u64 {
     match full_duration {
         Some(full) => {
+            // An answer can beat a timer that fires late. It still earns the
+            // half that the last moment is worth.
+            let taken_duration = taken_duration.min(full);
             (full_points_awarded as f64 * (1. - (taken_duration.as_secs_f64() / full.as_secs_f64() / 2.))) as u64
         }
         None => full_points_awarded,
@@ -284,6 +287,13 @@ pub trait AnswerHandler<AnswerType>: HasSlideCore {
         }
     }
 
+    /// Drop everything a player answered on this slide, once they have been
+    /// removed from the game. Call [`Self::mark_watcher_left`] first if they
+    /// were still live, so that the tally loses them too.
+    fn forget_answer(&mut self, id: Id) {
+        self.user_answers_mut().remove(&id);
+    }
+
     /// Transforms the player's answer before recording it
     fn transform_answer(&self, answer: AnswerType) -> AnswerType {
         answer
@@ -362,11 +372,12 @@ pub trait AnswerHandler<AnswerType>: HasSlideCore {
                 .user_answers()
                 .iter()
                 .map(|(id, (answer, answered_at))| {
+                    let multiplier = self.score_multiplier(answer);
                     let verdict = if !graded {
                         Verdict::Recorded
-                    } else if self.is_correct_answer(answer) {
+                    } else if multiplier >= 1.0 {
                         Verdict::Correct
-                    } else if self.score_multiplier(answer) > 0.0 {
+                    } else if multiplier > 0.0 {
                         Verdict::Partial
                     } else {
                         Verdict::Incorrect
@@ -740,7 +751,8 @@ pub(crate) trait QuestionReceiveMessage {
                 | crate::game::IncomingHostMessage::AutoAdvance(_)
                 | crate::game::IncomingHostMessage::Kick(_)
                 | crate::game::IncomingHostMessage::RequestResponses
-                | crate::game::IncomingHostMessage::RequestTeamRosters,
+                | crate::game::IncomingHostMessage::RequestTeamRosters
+                | crate::game::IncomingHostMessage::End,
             )
             | crate::game::IncomingMessage::Ghost(_)
             | crate::game::IncomingMessage::Unassigned(_) => SlideAction::Stay,

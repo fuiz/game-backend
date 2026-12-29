@@ -455,6 +455,9 @@ impl PhasedSlide<Vec<usize>> for State {
                 if !self.change_state(Phase::Unstarted, Phase::Question) {
                     return;
                 }
+
+                self.start_timer_at(tick.now());
+
                 watchers.announce(
                     &UpdateMessage::QuestionAnnouncement {
                         index,
@@ -550,6 +553,7 @@ impl State {
         index: usize,
         count: usize,
     ) {
+        self.start_timer_at(tick.now());
         watchers.announce(
             &UpdateMessage::SlideAnnouncement {
                 index,
@@ -737,7 +741,10 @@ impl State {
                 index,
                 count,
                 points_awarded: self.config.points_awarded,
-                duration: self.config.introduce_slide,
+                duration: self
+                    .config
+                    .introduce_slide
+                    .map(|duration| duration.saturating_sub(self.elapsed(now))),
                 answer_mode: self.config.answer_mode,
             },
             Phase::Question => SyncMessage::QuestionAnnouncement {
@@ -877,6 +884,9 @@ impl QuestionReceiveMessage for State {
         tick: impl Tick,
         tunnel_finder: F,
     ) {
+        if self.state() != Phase::Answers {
+            return;
+        }
         let answer = match self.config.answer_mode {
             AnswerMode::SingleAnswer => {
                 if let IncomingPlayerMessage::IndexAnswer(selected_answer_index) = message

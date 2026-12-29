@@ -62,6 +62,10 @@ impl super::common::Phase for Phase {
     }
 }
 
+/// Sliver of a step by which a computed stop may miss the number it stands for:
+/// `0.3 / 0.1` comes out just below 3, and `3 * 0.1` just above 0.3.
+const STEP_SLACK: f64 = 1e-6;
+
 /// The numeric range a slider spans, plus the granularity players move in.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Range {
@@ -92,7 +96,7 @@ impl Range {
         if self.step <= 0.0 || self.max < self.min {
             return None;
         }
-        let count = ((self.max - self.min) / self.step).floor();
+        let count = ((self.max - self.min) / self.step + STEP_SLACK).floor();
         if count.is_finite() && count >= 0.0 {
             Some(count as usize + 1)
         } else {
@@ -122,10 +126,10 @@ impl Range {
         let snapped = self.min + index * self.step;
         // A range whose span isn't a whole number of steps (0..7 by 2) tops out
         // at 6; rounding 7 up to 8 would invent a stop the slider can't reach.
-        if snapped > self.max {
+        if snapped > self.max + self.step * STEP_SLACK {
             self.min + (index - 1.0).max(0.0) * self.step
         } else {
-            snapped
+            snapped.min(self.max)
         }
     }
 }
@@ -390,7 +394,7 @@ impl AnswerHandler<f64> for State {
     fn is_correct_answer(&self, answer: &f64) -> bool {
         // Stops are computed as `min + index * step`, so 2.3 on a 0.1 grid comes
         // out as 2.3000000000000003. Allow a sliver of a step for that rounding.
-        let slack = self.config.range.step * 1e-6;
+        let slack = self.config.range.step * STEP_SLACK;
         (answer - self.config.correct).abs() <= self.config.tolerance + slack
     }
 
@@ -559,6 +563,7 @@ impl State {
         index: usize,
         count: usize,
     ) {
+        self.start_timer_at(tick.now());
         watchers.announce(
             &UpdateMessage::SlideAnnouncement {
                 index,
@@ -659,7 +664,10 @@ impl State {
                 index,
                 count,
                 points_awarded: self.config.points_awarded,
-                duration: self.config.introduce_slide,
+                duration: self
+                    .config
+                    .introduce_slide
+                    .map(|duration| duration.saturating_sub(self.elapsed(now))),
             },
             Phase::Question => SyncMessage::QuestionAnnouncement {
                 index,
@@ -859,6 +867,28 @@ mod tests {
         assert_value(range.snap(100.0), 10.0);
         assert_value(range.snap(3.4), 4.0);
         assert_value(range.snap(2.9), 2.0);
+    }
+
+    #[test]
+    fn the_last_stop_can_be_picked_whatever_the_step() {
+        // 0.3 / 0.1 and 3 * 0.1 both miss the number they stand for.
+        let range = Range {
+            min: 0.0,
+            max: 0.3,
+            step: 0.1,
+        };
+        assert_value(range.snap(0.3), 0.3);
+        assert_eq!(range.steps(), Some(4));
+        for tenths in 1..=100_i32 {
+            let max = f64::from(tenths) / 10.0;
+            let range = Range {
+                min: 0.0,
+                max,
+                step: 0.1,
+            };
+            assert_value(range.snap(max), max);
+            assert!(range.snap(max) <= max);
+        }
     }
 
     #[test]

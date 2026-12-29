@@ -128,7 +128,7 @@ pub struct SlideConfig {
     #[serde(default = "default_min")]
     min: i64,
     /// Highest point on the scale
-    #[garde(custom(|val: &i64, ctx: &crate::settings::Settings| validate_max(*val, ctx)))]
+    #[garde(custom(|val: &i64, ctx: &crate::settings::Settings| validate_max(self.min, *val, ctx)))]
     #[serde(default = "default_max")]
     max: i64,
     /// Which flavour of scale to present
@@ -149,10 +149,16 @@ fn default_max() -> i64 {
     5
 }
 
-fn validate_max(max: i64, ctx: &crate::settings::Settings) -> garde::Result {
-    // `min` isn't reachable from a per-field validator, so bound `max` on its
-    // own and let `SlideConfig::points` reject an inverted pair at runtime by
-    // yielding an empty scale.
+fn validate_max(min: i64, max: i64, ctx: &crate::settings::Settings) -> garde::Result {
+    // Every point becomes an entry in a list, so a scale from minus a trillion
+    // would take the server down. An inverted pair is an empty scale.
+    let points = i128::from(max) - i128::from(min) + 1;
+    if points > i128::try_from(ctx.scale.max_points_count).unwrap_or(i128::MAX) {
+        return Err(garde::Error::new(format!(
+            "a scale from {min} to {max} has more than the {} allowed points",
+            ctx.scale.max_points_count
+        )));
+    }
     let allowed = i64::try_from(ctx.scale.max_points_count).unwrap_or(i64::MAX);
     if max > allowed {
         return Err(garde::Error::new(format!(
@@ -523,6 +529,7 @@ impl State {
         index: usize,
         count: usize,
     ) {
+        self.start_timer_at(tick.now());
         watchers.announce(
             &UpdateMessage::SlideAnnouncement {
                 index,
@@ -570,7 +577,7 @@ impl State {
             {
                 *slot += 1;
             }
-            sum += rating;
+            sum = sum.saturating_add(*rating);
         }
 
         let total_count = self.user_answers.len();
@@ -637,7 +644,10 @@ impl State {
                 index,
                 count,
                 points_awarded: self.config.points_awarded,
-                duration: self.config.introduce_slide,
+                duration: self
+                    .config
+                    .introduce_slide
+                    .map(|duration| duration.saturating_sub(self.elapsed(now))),
                 style: self.config.style,
             },
             Phase::Question => SyncMessage::QuestionAnnouncement {
@@ -774,6 +784,15 @@ mod tests {
         assert_eq!(config(1, 5, Style::Agreement).points(), vec![1, 2, 3, 4, 5]);
         assert_eq!(config(0, 10, Style::Nps).points().len(), 11);
         assert_eq!(config(5, 1, Style::Agreement).points(), [] as [i64; 0]);
+    }
+
+    #[test]
+    fn a_scale_with_too_many_points_is_refused() {
+        let settings = crate::settings::Settings::default();
+        assert!(config(0, 10, Style::Nps).validate_with(&settings).is_ok());
+        assert!(config(-5, 5, Style::Agreement).validate_with(&settings).is_ok());
+        assert!(config(-6, 5, Style::Agreement).validate_with(&settings).is_err());
+        assert!(config(i64::MIN, 5, Style::Agreement).validate_with(&settings).is_err());
     }
 
     #[test]

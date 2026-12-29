@@ -286,6 +286,9 @@ pub enum SyncMessage<'a> {
         max_entry_length: usize,
         /// Number of players who have already submitted
         answered_count: usize,
+        /// (PLAYER ONLY): what this player has put in, absent until they have
+        #[serde(skip_serializing_if = "Option::is_none")]
+        own_entries: Option<&'a [String]>,
     },
     /// Synchronizes the results phase
     AnswersResults {
@@ -356,13 +359,14 @@ impl AnswerHandler<Vec<String>> for State {
             let results = self.results();
             watchers.announce_with(
                 |_, kind| {
-                    Some(
+                    // Someone still typing their name would lose that screen.
+                    (kind != ValueKind::Unassigned).then(|| {
                         UpdateMessage::AnswersResults {
                             mode: self.config.mode,
                             results: matches!(kind, ValueKind::Host).then(|| results.clone()),
                         }
-                        .into(),
-                    )
+                        .into()
+                    })
                 },
                 tunnel_finder,
             );
@@ -494,6 +498,7 @@ impl State {
         index: usize,
         count: usize,
     ) {
+        self.start_timer_at(tick.now());
         watchers.announce(
             &UpdateMessage::SlideAnnouncement {
                 index,
@@ -582,6 +587,7 @@ impl State {
     pub fn state_message(
         &self,
         now: Timestamp,
+        watcher_id: Id,
         watcher_kind: ValueKind,
         index: usize,
         count: usize,
@@ -591,7 +597,10 @@ impl State {
                 index,
                 count,
                 points_awarded: self.config.points_awarded,
-                duration: self.config.introduce_slide,
+                duration: self
+                    .config
+                    .introduce_slide
+                    .map(|duration| duration.saturating_sub(self.elapsed(now))),
                 mode: self.config.mode,
             },
             Phase::Question => SyncMessage::QuestionAnnouncement {
@@ -617,6 +626,10 @@ impl State {
                 max_entries: self.config.max_entries,
                 max_entry_length: self.config.max_entry_length,
                 answered_count: get_answered_count(self),
+                own_entries: self
+                    .user_answers
+                    .get(&watcher_id)
+                    .map(|(entries, _)| entries.as_slice()),
             },
             Phase::AnswersResults => SyncMessage::AnswersResults {
                 index,

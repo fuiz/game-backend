@@ -11,6 +11,7 @@ use std::time::Duration;
 use crate::tick::{Rng, Tick};
 use crate::time::Timestamp;
 use garde::Validate;
+use itertools::Itertools;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use serde_with::DurationMilliSeconds;
@@ -27,7 +28,7 @@ use super::{
     super::game::IncomingPlayerMessage,
     common::{
         AnswerHandler, PhasedSlide, ProceedFromSlideIntoSlide, QuestionReceiveMessage, SlideCore, SlideStateManager,
-        SlideTimer, impl_slide_core,
+        SlideTimer, get_answered_count, impl_slide_core,
     },
     media::Media,
 };
@@ -264,6 +265,8 @@ pub enum SyncMessage<'a> {
         /// Time where players can answer the question, or `None` for host-paced
         #[serde(with = "serde_with::As::<Option<DurationMilliSeconds<u64>>>")]
         duration: Option<Duration>,
+        /// Number of players who have answered so far
+        answered_count: usize,
     },
     /// Results of the game including correct answers and statistics of how many they got chosen
     AnswersResults {
@@ -279,6 +282,9 @@ pub enum SyncMessage<'a> {
         media: Option<&'a Media>,
         /// Items in the correct order
         answers: &'a [String],
+        /// Items in the order they were dealt, which is what the screens colour
+        /// them by
+        shown: &'a [String],
         /// Statistics: (correct_count, incorrect_count)
         results: (usize, usize),
     },
@@ -362,6 +368,9 @@ impl PhasedSlide<Vec<String>> for State {
                 if !self.change_state(Phase::Unstarted, Phase::Question) {
                     return;
                 }
+
+                self.start_timer_at(tick.now());
+
                 watchers.announce(
                     &UpdateMessage::QuestionAnnouncement {
                         index,
@@ -437,6 +446,12 @@ impl PhasedSlide<Vec<String>> for State {
 }
 
 impl State {
+    /// Whether `answer` is every item once, in some order. Anything else didn't
+    /// come from the game's own screen, and could be of any size.
+    fn is_arrangement(&self, answer: &[String]) -> bool {
+        answer.len() == self.config.answers.len() && answer.iter().sorted().eq(self.config.answers.iter().sorted())
+    }
+
     /// Announces the upcoming question's type and scoring (the `Unstarted`
     /// phase), then auto-advances to the question after `introduce_slide`:
     /// immediately if zero, never if `None` (host-paced).
@@ -449,6 +464,7 @@ impl State {
         index: usize,
         count: usize,
     ) {
+        self.start_timer_at(tick.now());
         watchers.announce(
             &UpdateMessage::SlideAnnouncement {
                 index,
@@ -542,7 +558,10 @@ impl State {
                 index,
                 count,
                 points_awarded: self.config.points_awarded,
-                duration: self.config.introduce_slide,
+                duration: self
+                    .config
+                    .introduce_slide
+                    .map(|duration| duration.saturating_sub(self.elapsed(now))),
             },
             Phase::Question => SyncMessage::QuestionAnnouncement {
                 index,
@@ -565,6 +584,7 @@ impl State {
                     .config
                     .time_limit
                     .map(|duration| duration.saturating_sub(self.elapsed(now))),
+                answered_count: get_answered_count(self),
             },
             Phase::AnswersResults => SyncMessage::AnswersResults {
                 index,
@@ -573,6 +593,7 @@ impl State {
                 axis_labels: &self.config.axis_labels,
                 media: self.config.media.as_ref(),
                 answers: &self.config.answers,
+                shown: &self.shuffled_answers,
                 results: {
                     let correct_count = self.correct_count();
                     (correct_count, self.user_answers.len() - correct_count)
@@ -666,7 +687,12 @@ impl QuestionReceiveMessage for State {
         tick: impl Tick,
         tunnel_finder: F,
     ) {
-        if let IncomingPlayerMessage::StringArrayAnswer(v) = message {
+        if self.state() != Phase::Answers {
+            return;
+        }
+        if let IncomingPlayerMessage::StringArrayAnswer(v) = message
+            && self.is_arrangement(&v)
+        {
             self.record_answer_at(watcher_id, v, tick.now());
             self.handle_post_answer(watchers, &tunnel_finder);
         }

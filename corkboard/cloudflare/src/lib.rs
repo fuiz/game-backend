@@ -88,7 +88,11 @@ pub async fn main(req: Request, env: Env, _ctx: worker::Context) -> Result<Respo
 
             let (bytes, content_type) = kv.get(media_id).bytes_with_metadata().await?;
 
-            Ok(Response::from_bytes(bytes.unwrap_or_default())?.with_headers({
+            let Some(bytes) = bytes else {
+                return Response::error("This file was not found", 404);
+            };
+
+            Ok(Response::from_bytes(bytes)?.with_headers({
                 Headers::from_iter([
                     (
                         "content-type".to_string(),

@@ -132,6 +132,12 @@ pub enum Error {
     TooLong,
 }
 
+/// Key of a name in the prefix index. The lowercased name alone would let
+/// "ann" take the place of "Ann", so the name itself follows it.
+fn prefix_key(name: &str) -> String {
+    format!("{}\0{name}", name.to_ascii_lowercase())
+}
+
 impl Names {
     /// Constructs a `Names` that maintains a sorted prefix index for
     /// [`Self::prefix_search`]. Use when the game runs preference-mode teams;
@@ -213,7 +219,7 @@ impl Names {
         }) {
             Ok(()) => {
                 if let Some(index) = &mut self.prefix_index {
-                    index.insert(name.to_ascii_lowercase(), id);
+                    index.insert(prefix_key(name), id);
                 }
                 Ok(name)
             }
@@ -245,7 +251,12 @@ impl Names {
     pub fn remove_name(&mut self, id: &Id) -> Option<String> {
         let entry = self.map.remove1(*id)?;
         if let Some(index) = &mut self.prefix_index {
-            index.remove(&entry.name.to_ascii_lowercase());
+            index.remove(&prefix_key(&entry.name));
+            // Games saved before keys carried the name itself.
+            let bare = entry.name.to_ascii_lowercase();
+            if index.get(&bare) == Some(id) {
+                index.remove(&bare);
+            }
         }
         Some(entry.name)
     }
@@ -544,5 +555,29 @@ mod tests {
 
         assert_ne!(roman_plural, "");
         assert_ne!(petname_plural, "");
+    }
+
+    #[test]
+    fn names_that_differ_in_case_are_both_found() {
+        let mut names = Names::with_prefix_index();
+        let (upper, lower, searcher) = (Id::new(), Id::new(), Id::new());
+        names.set_name(upper, "Bob", Profanity::Allow).unwrap();
+        names.set_name(lower, "bob", Profanity::Allow).unwrap();
+        assert_eq!(names.prefix_search("bo", searcher, 5), ["Bob", "bob"]);
+
+        names.remove_name(&lower);
+        assert_eq!(names.prefix_search("BOB", searcher, 5), ["Bob"]);
+    }
+
+    #[test]
+    fn a_name_indexed_by_an_older_game_can_be_removed() {
+        let mut names = Names::with_prefix_index();
+        let (bob, searcher) = (Id::new(), Id::new());
+        names.set_name(bob, "Bob", Profanity::Allow).unwrap();
+        names.prefix_index = Some(BTreeMap::from([("bob".to_owned(), bob)]));
+        assert_eq!(names.prefix_search("bo", searcher, 5), ["Bob"]);
+
+        names.remove_name(&bob);
+        assert_eq!(names.prefix_index, Some(BTreeMap::new()));
     }
 }

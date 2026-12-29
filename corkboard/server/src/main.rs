@@ -40,6 +40,9 @@ impl Default for ServerConfig {
     }
 }
 
+/// How long an uploaded image is kept.
+const IMAGE_EXPIRATION: std::time::Duration = std::time::Duration::from_hours(1);
+
 struct AppState {
     storage: Memory,
 }
@@ -108,7 +111,7 @@ async fn upload(data: web::Data<AppState>, image_upload: MultipartForm<ImageUplo
         .await?;
 
     actix_web::rt::spawn(async move {
-        actix_web::rt::time::sleep(std::time::Duration::from_hours(1)).await;
+        actix_web::rt::time::sleep(IMAGE_EXPIRATION).await;
         data.storage.delete(media_id).await;
     });
 
@@ -132,6 +135,14 @@ async fn main() -> std::io::Result<()> {
     let storage = Memory::new(&server_config.storage_dir, server_config.cache_size)
         .expect("failed to initialize storage directory");
     let app_data = web::Data::new(AppState { storage });
+
+    let swept = app_data.clone();
+    actix_web::rt::spawn(async move {
+        loop {
+            let _ = swept.storage.sweep(IMAGE_EXPIRATION).await;
+            actix_web::rt::time::sleep(IMAGE_EXPIRATION).await;
+        }
+    });
 
     let origins = server_config.allowed_origins;
 

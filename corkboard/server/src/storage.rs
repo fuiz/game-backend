@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use actix_web::web::Bytes;
 use mime::Mime;
@@ -91,5 +94,61 @@ impl Memory {
         let _ = tokio::fs::remove_file(self.data_path(media_id)).await;
         let _ = tokio::fs::remove_file(self.mime_path(media_id)).await;
         self.cache.invalidate(&media_id).await;
+    }
+
+    /// Removes stored files last written more than `age` ago.
+    ///
+    /// Each upload is deleted by a timer, which a restart loses along with the
+    /// only record of the id. Goes by the names this server gives its files, as
+    /// the directory may hold others.
+    pub async fn sweep(&self, age: Duration) -> std::io::Result<()> {
+        let mut files = tokio::fs::read_dir(&self.dir).await?;
+        while let Some(file) = files.next_entry().await? {
+            let name = file.file_name();
+            let is_stored = name.to_str().is_some_and(|name| {
+                let id = name.strip_suffix(".mime").unwrap_or(name);
+                id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+            });
+            let is_old = || async {
+                let written = file.metadata().await.ok()?.modified().ok()?;
+                Some(written.elapsed().ok()? >= age)
+            };
+            if is_stored && is_old().await.unwrap_or(false) {
+                let _ = tokio::fs::remove_file(file.path()).await;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[actix_web::test]
+    async fn files_from_before_a_restart_are_swept_away() {
+        let dir = std::env::temp_dir().join(format!("corkboard-test-{}", MediaId::new().hex()));
+        let before = Memory::new(&dir, 1024).unwrap();
+        let id = MediaId::new();
+        before
+            .store(id, Bytes::from_static(b"picture"), mime::IMAGE_PNG)
+            .await
+            .unwrap();
+        std::fs::write(dir.join("notes.txt"), "keep").unwrap();
+
+        let after = Memory::new(&dir, 1024).unwrap();
+        after.sweep(Duration::from_hours(1)).await.unwrap();
+        assert!(after.retrieve(id).await.is_some(), "still within its hour");
+
+        let after = Memory::new(&dir, 1024).unwrap();
+        after.sweep(Duration::ZERO).await.unwrap();
+        assert!(after.retrieve(id).await.is_none());
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|file| file.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["notes.txt"]);
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

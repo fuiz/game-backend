@@ -489,8 +489,8 @@ impl SlideState {
             Self::Scale(s) => SyncMessage::Scale(s.state_message(now, index, count)),
             Self::Poll(s) => SyncMessage::Poll(s.state_message(now, index, count)),
             Self::Pin(s) => SyncMessage::Pin(s.state_message(now, watcher_kind, index, count)),
-            Self::FreeText(s) => SyncMessage::FreeText(s.state_message(now, watcher_kind, index, count)),
-            Self::Brainstorm(s) => SyncMessage::Brainstorm(s.state_message(now, index, count)),
+            Self::FreeText(s) => SyncMessage::FreeText(s.state_message(now, watcher_id, watcher_kind, index, count)),
+            Self::Brainstorm(s) => SyncMessage::Brainstorm(s.state_message(now, watcher_id, index, count)),
             Self::InfoSlide(s) => SyncMessage::InfoSlide(s.state_message(now, index, count)),
         }
     }
@@ -581,6 +581,13 @@ impl SlideState {
             Self::InfoSlide(_) => None,
             other => Some(dispatch_slide!(other, s => s.recap(index))),
         }
+    }
+
+    /// Drops everything `id` answered on the current slide, for a player removed
+    /// from the game.
+    pub(crate) fn forget_answer(&mut self, id: crate::watcher::Id) {
+        use crate::fuiz::common::AnswerHandler;
+        dispatch_slide!(self, s => s.forget_answer(id));
     }
 
     /// Notify the active slide that a watcher has gone offline so it can
