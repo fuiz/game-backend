@@ -1,5 +1,7 @@
 # GitLab CI configuration for Rust project
-image: rust:latest
+# The exact Rust version, so a new release can't fail a deploy by itself.
+# Update it here and in Dockerfile together.
+image: rust:1.101.0
 
 # Cache cargo dependencies
 variables:
@@ -62,7 +64,7 @@ build-corkboard-server:
 # masked project variables.
 .deploy-worker:
   stage: deploy
-  image: rust:latest
+  image: rust:1.101.0
   variables:
     WORKER_BUILD_VERSION: "0.8.7"
     WRANGLER_VERSION: "4.152.0"

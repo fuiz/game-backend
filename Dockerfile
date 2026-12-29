@@ -1,5 +1,6 @@
 # Stage 1: Build
-FROM rust:1-trixie AS builder
+# Keep the version the same as in .gitlab-ci.yml
+FROM rust:1.101.0-trixie AS builder
 
 WORKDIR /app
 
