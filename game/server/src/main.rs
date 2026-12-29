@@ -65,6 +65,32 @@ const SILENCE_LIMIT: Duration = Duration::from_secs(30);
 /// server waits as long.
 const DESERTED_MINUTES: u32 = 60;
 
+/// Minutes a finished game is kept, so whoever reloads the page or was offline
+/// when it ended still gets the results. The hosted server keeps it as long.
+const FINISHED_MINUTES: u32 = 60;
+
+/// Counts the minutes a game has had no use, to tell when to drop it.
+#[derive(Default)]
+struct Idle {
+    minutes: u32,
+    done: bool,
+}
+
+impl Idle {
+    /// Takes in how the game is doing, once a minute. Returns whether its time
+    /// is up.
+    fn a_minute_later(&mut self, done: bool, deserted: bool) -> bool {
+        if done != self.done || !(done || deserted) {
+            self.minutes = 0;
+            self.done = done;
+        }
+        if done || deserted {
+            self.minutes += 1;
+        }
+        self.minutes >= if done { FINISHED_MINUTES } else { DESERTED_MINUTES }
+    }
+}
+
 struct AppState {
     game_manager: GameManager,
     settings: fuiz::settings::Settings,
@@ -96,18 +122,14 @@ async fn add(data: Data<AppState>, request: web::Json<GameRequest>) -> impl Resp
 
     // Stale Detection
     actix_web::rt::spawn(async move {
-        let mut deserted_minutes = 0;
+        let mut idle = Idle::default();
         loop {
             actix_web::rt::time::sleep(Duration::from_mins(1)).await;
             let Ok(done) = data.game_manager.is_game_done(game_id) else {
                 break;
             };
-            if matches!(data.game_manager.is_deserted(game_id), Ok(true)) {
-                deserted_minutes += 1;
-            } else {
-                deserted_minutes = 0;
-            }
-            if done || deserted_minutes >= DESERTED_MINUTES {
+            let deserted = matches!(data.game_manager.is_deserted(game_id), Ok(true));
+            if idle.a_minute_later(done, deserted) {
                 info!("clearing, {game_id}");
                 data.game_manager.remove_game(game_id);
                 break;
@@ -121,7 +143,7 @@ async fn add(data: Data<AppState>, request: web::Json<GameRequest>) -> impl Resp
     }))
 }
 
-/// Whether a game with this code still exists.
+/// Whether a game with this code is still going on.
 #[get("/alive/{game_id}")]
 async fn alive(data: web::Data<AppState>, game_id: web::Path<GameId>) -> impl Responder {
     data.game_manager.exists(game_id.into_inner()).is_ok().to_string()
@@ -145,9 +167,9 @@ async fn watch(
     body: web::Payload,
     params: web::Path<(GameId, String)>,
 ) -> Result<HttpResponse, actix_web::Error> {
-    let (game_id, _) = *params;
+    let (game_id, ref claimed_id) = *params;
 
-    data.game_manager.exists(game_id)?;
+    data.game_manager.admits(game_id, claimed_id.parse().ok())?;
 
     let (response, socket, mut incoming) = actix_ws::handle(&req, body)?;
     let session = Session::start(socket);
@@ -155,7 +177,7 @@ async fn watch(
     actix_web::rt::spawn(async move {
         let mut watcher_id = None;
         while let Ok(Some(Ok(message))) = actix_web::rt::time::timeout(SILENCE_LIMIT, incoming.next()).await {
-            if data.game_manager.exists(game_id).is_err() {
+            if data.game_manager.is_game_done(game_id).is_err() {
                 break;
             }
 
@@ -275,6 +297,29 @@ async fn main() -> std::io::Result<()> {
 #[allow(clippy::result_large_err)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_game_is_dropped_an_hour_after_its_last_use() {
+        let minutes_kept = |done, deserted| {
+            let mut idle = Idle::default();
+            // Being left alone for a while before doesn't count.
+            for _ in 0..50 {
+                assert!(!idle.a_minute_later(false, true));
+            }
+            assert!(!idle.a_minute_later(false, false));
+            (1..1000).find(|_| idle.a_minute_later(done, deserted))
+        };
+        assert_eq!(minutes_kept(true, false), Some(60));
+        assert_eq!(minutes_kept(true, true), Some(60));
+        assert_eq!(minutes_kept(false, true), Some(60));
+        assert_eq!(minutes_kept(false, false), None);
+
+        let mut idle = Idle::default();
+        for _ in 0..50 {
+            assert!(!idle.a_minute_later(false, true));
+        }
+        assert_eq!((1..1000).find(|_| idle.a_minute_later(true, true)), Some(60));
+    }
 
     #[test]
     fn server_config_defaults() {

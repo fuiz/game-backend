@@ -69,7 +69,7 @@ impl super::common::Phase for Phase {
 ///
 /// The origin is the image's top-left corner, matching how the client reports
 /// a tap.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Point {
     /// Horizontal position as a fraction of the image width.
     pub x: f64,

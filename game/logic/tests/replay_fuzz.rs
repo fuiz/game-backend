@@ -13,7 +13,7 @@
 
 mod common;
 
-use common::SampledTick;
+use common::{SampledTick, host_screen};
 use fuiz::time::Timestamp;
 
 use std::cell::RefCell;
@@ -24,13 +24,10 @@ use std::time::Duration;
 use ciborium::Value as Cbor;
 use fuiz::{
     AlarmMessage, SyncMessage, UpdateMessage,
-    fuiz::{
-        common::SlideStateManager,
-        config::{Fuiz, SlideState},
-    },
+    fuiz::config::Fuiz,
     game::{
         Game, HostScreen, IncomingGhostMessage, IncomingHostMessage, IncomingMessage, IncomingPlayerMessage,
-        IncomingUnassignedMessage, Options, SlidePosition, State,
+        IncomingUnassignedMessage, Options,
     },
     session::Tunnel,
     settings::Settings,
@@ -65,59 +62,6 @@ impl Tunnel for Recorder {
             .entry(self.id)
             .or_default()
             .push("<closed>".to_string());
-    }
-}
-
-fn host_screen(game: &Game) -> HostScreen {
-    match &game.state {
-        State::WaitingScreen | State::TeamDisplay => HostScreen::Lobby,
-        State::Leaderboard(index) => HostScreen::Leaderboard { index: *index },
-        State::Done => HostScreen::Summary,
-        State::Slide(current) => {
-            let index = current.index;
-            HostScreen::Slide(match &current.state {
-                SlideState::MultipleChoice(s) => SlidePosition::MultipleChoice {
-                    index,
-                    phase: s.state(),
-                },
-                SlideState::TypeAnswer(s) => SlidePosition::TypeAnswer {
-                    index,
-                    phase: s.state(),
-                },
-                SlideState::Order(s) => SlidePosition::Order {
-                    index,
-                    phase: s.state(),
-                },
-                SlideState::Slider(s) => SlidePosition::Slider {
-                    index,
-                    phase: s.state(),
-                },
-                SlideState::Scale(s) => SlidePosition::Scale {
-                    index,
-                    phase: s.state(),
-                },
-                SlideState::Poll(s) => SlidePosition::Poll {
-                    index,
-                    phase: s.state(),
-                },
-                SlideState::Pin(s) => SlidePosition::Pin {
-                    index,
-                    phase: s.state(),
-                },
-                SlideState::FreeText(s) => SlidePosition::FreeText {
-                    index,
-                    phase: s.state(),
-                },
-                SlideState::Brainstorm(s) => SlidePosition::Brainstorm {
-                    index,
-                    phase: s.state(),
-                },
-                SlideState::InfoSlide(s) => SlidePosition::InfoSlide {
-                    index,
-                    phase: s.state(),
-                },
-            })
-        }
     }
 }
 

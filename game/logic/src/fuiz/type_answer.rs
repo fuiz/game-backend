@@ -17,6 +17,7 @@ use itertools::Itertools;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use serde_with::DurationMilliSeconds;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::{
     fuiz::config::{ScheduleMessageFn, SlideAction},
@@ -300,6 +301,18 @@ impl State {
     }
 }
 
+impl State {
+    /// What everyone typed goes on the host's screen alone. Sent to all of a
+    /// thousand players, their thousand answers would be a million.
+    fn results_for(&self, kind: ValueKind) -> Vec<(&str, usize)> {
+        if matches!(kind, ValueKind::Host) {
+            self.results()
+        } else {
+            Vec::new()
+        }
+    }
+}
+
 impl_slide_core!(State, Phase);
 
 impl AnswerHandler<String> for State {
@@ -321,10 +334,16 @@ impl AnswerHandler<String> for State {
             .map(|accepted| accepted.chars().count())
             .max();
         let limit = MAX_ANSWER_LENGTH.max(longest.unwrap_or(0) + 1);
-        clean_answer(&answer, self.config.case_sensitive)
-            .chars()
-            .take(limit)
-            .collect()
+        let answer = clean_answer(&answer, self.config.case_sensitive);
+        // Some keyboards write "é" as one character and others as "e" and an
+        // accent. A right answer is kept the way the host wrote it, as pages
+        // look for it among the results by that.
+        self.cleaned_answers
+            .iter()
+            .filter(|accepted| accepted.nfc().eq(answer.nfc()))
+            .min()
+            .cloned()
+            .unwrap_or_else(|| answer.nfc().take(limit).collect())
     }
 
     fn is_correct_answer(&self, answer: &String) -> bool {
@@ -363,15 +382,19 @@ impl AnswerHandler<String> for State {
 
     fn send_answers_results<F: TunnelFinder>(&mut self, watchers: &Watchers, tunnel_finder: F) {
         if self.change_state(Phase::Answers, Phase::AnswersResults) {
-            watchers.announce(
-                &UpdateMessage::AnswersResults {
-                    answers: self.shown_answers(),
-                    results: self.results(),
-                    case_sensitive: self.config.case_sensitive,
-                }
-                .into(),
-                tunnel_finder,
-            );
+            let answers = self.shown_answers();
+            for kind in [ValueKind::Host, ValueKind::Player] {
+                watchers.announce_specific(
+                    kind,
+                    &UpdateMessage::AnswersResults {
+                        answers: answers.clone(),
+                        results: self.results_for(kind),
+                        case_sensitive: self.config.case_sensitive,
+                    }
+                    .into(),
+                    &tunnel_finder,
+                );
+            }
         }
     }
 }
@@ -548,7 +571,13 @@ impl State {
 
     /// Synchronization message for a newly connected watcher, derived from the
     /// current phase.
-    pub fn state_message(&self, now: Timestamp, index: usize, count: usize) -> SyncMessage<'_> {
+    pub fn state_message(
+        &self,
+        now: Timestamp,
+        watcher_kind: ValueKind,
+        index: usize,
+        count: usize,
+    ) -> SyncMessage<'_> {
         match self.state() {
             Phase::Unstarted => SyncMessage::SlideAnnouncement {
                 index,
@@ -589,7 +618,7 @@ impl State {
                 question: &self.config.title,
                 media: self.config.media.as_ref(),
                 answers: self.shown_answers(),
-                results: self.results(),
+                results: self.results_for(watcher_kind),
                 case_sensitive: self.config.case_sensitive,
             },
         }

@@ -22,6 +22,7 @@ use crate::time::Timestamp;
 use crate::{
     fuiz::config::{ScheduleMessageFn, SlideAction},
     leaderboard::Leaderboard,
+    recap::{GivenAnswer, SlideRecap, Verdict},
     session::TunnelFinder,
     teams::TeamManager,
     watcher::{Id, ValueKind, Watchers},
@@ -145,6 +146,9 @@ pub struct State {
     /// How many ideas on the board each player put there.
     #[cfg_attr(feature = "serializable", serde(default))]
     ideas_by: FxHashMap<Id, usize>,
+    /// The ideas each player sent, on the board or not, and when the first came.
+    #[cfg_attr(feature = "serializable", serde(default))]
+    own_ideas: FxHashMap<Id, (Vec<String>, Timestamp)>,
     /// Lowercased ideas already on the board, so near-duplicates don't pile up
     seen_ideas: FxHashSet<String>,
     /// Players who have contributed at least one idea
@@ -171,6 +175,7 @@ impl SlideConfig {
             config: self.clone(),
             ideas: Vec::new(),
             ideas_by: FxHashMap::default(),
+            own_ideas: FxHashMap::default(),
             seen_ideas: FxHashSet::default(),
             idea_submitters: FxHashSet::default(),
             user_answers: FxHashMap::default(),
@@ -398,6 +403,54 @@ impl AnswerHandler<Vec<usize>> for State {
     fn forget_answer(&mut self, id: Id) {
         self.user_answers.remove(&id);
         self.idea_submitters.remove(&id);
+        self.own_ideas.remove(&id);
+    }
+
+    /// Whoever gave ideas took part, voting or not. The host is told what
+    /// someone voted for or, without a vote, which ideas they gave.
+    fn player_answers(&self) -> Vec<(Id, String)> {
+        let voted = self
+            .user_answers
+            .iter()
+            .map(|(id, (choices, _))| (*id, self.describe_answer(choices)));
+        let only_gave_ideas = self
+            .own_ideas
+            .iter()
+            .filter(|(id, _)| !self.user_answers.contains_key(*id))
+            .map(|(id, (ideas, _))| (*id, ideas.join(", ")));
+        voted.chain(only_gave_ideas).collect()
+    }
+
+    /// Shows a player their own ideas, as the results on their phone did, and
+    /// their votes if they gave none.
+    fn recap(&self, index: usize) -> SlideRecap {
+        let voted = self
+            .user_answers
+            .iter()
+            .map(|(id, (choices, at))| (*id, self.describe_answer(choices), *at));
+        let gave_ideas = self
+            .own_ideas
+            .iter()
+            .map(|(id, (ideas, at))| (*id, ideas.join(", "), *at));
+        SlideRecap {
+            index,
+            number: 0,
+            question: self.config.title.clone(),
+            correct_answer: None,
+            graded: false,
+            // Of someone who did both, the later entry, their ideas, stays.
+            answers: voted
+                .chain(gave_ideas)
+                .map(|(id, answer, answered_at)| {
+                    let given = GivenAnswer {
+                        answer: Some(answer),
+                        answered_at,
+                        verdict: Verdict::Recorded,
+                    };
+                    (id, given)
+                })
+                .collect(),
+        }
     }
 
     /// During [`Phase::Ideas`] the live tally counts contributors rather than
@@ -814,12 +867,23 @@ impl State {
         watcher_id: Id,
         ideas: Vec<String>,
         watchers: &Watchers,
+        now: Timestamp,
         tunnel_finder: F,
     ) -> bool {
         let usable = ideas.into_iter().filter(|idea| !idea.trim().is_empty()).collect_vec();
         if usable.is_empty() && !self.idea_submitters.contains(&watcher_id) {
             // Nothing usable arrived, so the player still owes the room an idea.
             return false;
+        }
+
+        for idea in &usable {
+            let idea = self.config.trimmed_idea(idea);
+            let (own, _) = self.own_ideas.entry(watcher_id).or_insert_with(|| (Vec::new(), now));
+            if own.len() < self.config.max_ideas_per_player
+                && !own.iter().any(|known| known.to_lowercase() == idea.to_lowercase())
+            {
+                own.push(idea);
+            }
         }
 
         // An idea someone else had first adds nothing to the board, but its
@@ -957,10 +1021,10 @@ impl State {
     ) -> bool {
         match (self.state(), message) {
             (Phase::Ideas, IncomingPlayerMessage::StringArrayAnswer(ideas)) => {
-                self.receive_ideas(watcher_id, ideas, watchers, tunnel_finder)
+                self.receive_ideas(watcher_id, ideas, watchers, tick.now(), tunnel_finder)
             }
             (Phase::Ideas, IncomingPlayerMessage::StringAnswer(idea)) => {
-                self.receive_ideas(watcher_id, vec![idea], watchers, tunnel_finder)
+                self.receive_ideas(watcher_id, vec![idea], watchers, tick.now(), tunnel_finder)
             }
             (Phase::Voting, IncomingPlayerMessage::IndexArrayAnswer(choices)) => {
                 let choices = choices

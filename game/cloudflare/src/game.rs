@@ -80,6 +80,11 @@ enum AlarmMessage {
 /// and how long between looks at one that people are still sitting in.
 const GAME_EXPIRY: Duration = Duration::from_hours(1);
 
+/// The longest message a page may send, the same as the self-hosted server's.
+/// Nothing the website sends comes close, and one that doesn't fit in a stored
+/// value would have the whole game written out instead, every time.
+const MAX_MESSAGE_SIZE: usize = 64 * 1024;
+
 impl Game {
     /// Loads the game the object is responsible for.
     async fn load_state(&self) {
@@ -245,6 +250,16 @@ impl Game {
 
         self.record(Event::Left(watcher_id)).await?;
 
+        // The hour a game is kept for runs from when the last person left it.
+        // Whoever shuts a laptop between two lessons finds it still there.
+        let ongoing = self
+            .borrow_game()
+            .is_some_and(|game| !matches!(game.state, game::State::Done));
+        let sweep_next = matches!(*self.alarm_message.borrow(), Some(AlarmMessage::DeleteGame));
+        if ongoing && sweep_next && self.connected().is_empty() {
+            self.state.storage().set_alarm(GAME_EXPIRY).await?;
+        }
+
         Ok(())
     }
 
@@ -391,6 +406,10 @@ impl DurableObject for Game {
             let WebSocketIncomingMessage::String(serialized_message) = message else {
                 return Ok(());
             };
+
+            if serialized_message.len() > MAX_MESSAGE_SIZE {
+                return Ok(());
+            }
 
             let Ok(message) = serde_json::from_str(serialized_message.as_ref()) else {
                 return Ok(());

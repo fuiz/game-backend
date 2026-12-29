@@ -41,6 +41,7 @@ garde = { version = "0.23", features = ["derive"] } # Input validation framework
 thiserror = "2.0"                                   # Error handling and custom error types
 
 # Name manipulation utilities
+unicode-normalization = "0.1" # One spelling for letters that can be typed in several
 rustrict = { version = "0.7", default-features = false, features = [
     "censor",
 ] } # Content filtering and profanity detection
@@ -53,7 +54,7 @@ fastrand = "2"     # Test ticks; game logic itself only draws randomness through
 serde_json = "1.0" # JSON support for serde
 ciborium = "0.2"   # CBOR, to compare persisted state the way the worker stores it
 
-# Both rebuild games from persisted state, which only exists with persistence on.
+# These rebuild games from persisted state, which only exists with persistence on.
 [[test]]
 name = "presentation"
 required-features = ["serializable"]
@@ -64,4 +65,8 @@ required-features = ["serializable"]
 
 [[test]]
 name = "replay_fuzz"
+required-features = ["serializable"]
+
+[[test]]
+name = "random_games"
 required-features = ["serializable"]

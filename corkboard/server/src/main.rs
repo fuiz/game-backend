@@ -1,7 +1,16 @@
 //! Corkboard image server.
 
 use actix_multipart::form::{MultipartForm, MultipartFormConfig};
-use actix_web::{App, HttpResponse, HttpServer, Responder, error::ErrorNotFound, get, http::StatusCode, post, web};
+use actix_web::{
+    App, HttpResponse, HttpServer, Responder,
+    error::ErrorNotFound,
+    get,
+    http::{
+        StatusCode,
+        header::{CacheControl, CacheDirective},
+    },
+    post, web,
+};
 use figment::{
     Figment,
     providers::{Env, Serialized},
@@ -55,6 +64,13 @@ async fn get_full(data: web::Data<AppState>, path: web::Path<MediaId>) -> impl R
             .content_type(content_type)
             // stored bytes come from users, so browsers must not treat them as anything but an image
             .insert_header(("x-content-type-options", "nosniff"))
+            // An id only ever stands for one image. A phone shows it on several screens and
+            // after a reload, which without this may load it from here every time.
+            .insert_header(CacheControl(vec![
+                CacheDirective::Private,
+                CacheDirective::MaxAge(IMAGE_EXPIRATION.as_secs() as u32),
+                CacheDirective::Extension("immutable".to_owned(), None),
+            ]))
             .body(bytes)),
         None => Err(ErrorNotFound("This file was not found")),
     }
@@ -205,5 +221,34 @@ mod tests {
             assert_eq!(config.port, 6000);
             Ok(())
         });
+    }
+
+    #[actix_web::test]
+    async fn a_picture_may_be_kept_by_the_phone_that_loaded_it() {
+        let dir = std::env::temp_dir().join(format!("corkboard-test-{}", std::process::id()));
+        let storage = Memory::new(&dir, 1024).unwrap();
+        let id = MediaId::new();
+        storage
+            .store(id, web::Bytes::from_static(b"picture"), mime::IMAGE_PNG)
+            .await
+            .unwrap();
+        let app = App::new()
+            .app_data(web::Data::new(AppState { storage }))
+            .service(get_full);
+        let app = actix_web::test::init_service(app).await;
+
+        let hex = serde_json::to_value(id).unwrap();
+        for (id, kept) in [
+            (hex.as_str().unwrap(), Some("private, max-age=3600, immutable")),
+            ("0000000000000000", None),
+        ] {
+            let request = actix_web::test::TestRequest::get()
+                .uri(&format!("/get/{id}"))
+                .to_request();
+            let response = actix_web::test::call_service(&app, request).await;
+            let header = response.headers().get("cache-control");
+            assert_eq!(header.map(|value| value.to_str().unwrap()), kept);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

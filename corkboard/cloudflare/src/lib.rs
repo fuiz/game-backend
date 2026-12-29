@@ -100,6 +100,12 @@ pub async fn main(req: Request, env: Env, _ctx: worker::Context) -> Result<Respo
                     ),
                     // stored bytes come from users, so browsers must not treat them as anything but an image
                     ("x-content-type-options".to_string(), "nosniff".to_string()),
+                    // An id only ever stands for one image. A phone shows it on several screens and
+                    // after a reload, which without this may load it from here every time.
+                    (
+                        "cache-control".to_string(),
+                        format!("private, max-age={}, immutable", IMAGE_EXPIRATION.as_secs()),
+                    ),
                 ])
             }))
         })

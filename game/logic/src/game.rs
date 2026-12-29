@@ -855,10 +855,12 @@ impl Game {
         let answerer = self
             .team_manager
             .as_ref()
-            .and_then(|team_manager| team_manager.team_members(player))
-            .and_then(|members| {
+            .and_then(|team_manager| Some((team_manager.get_team(player)?, team_manager.team_members(player)?)))
+            .and_then(|(team, members)| {
                 members
                     .into_iter()
+                    // Where the answers of members since removed are kept.
+                    .chain([team])
                     .filter_map(|member| recap.answers.get(&member).map(|given| (given.answered_at, member)))
                     .min()
             })
@@ -1133,6 +1135,11 @@ impl Game {
                     },
                     &tunnel_finder,
                 );
+                // To the host both this screen and the one before are the lobby,
+                // so `schedule_alarm` doesn't see that the game has moved.
+                if let Some((alarm, delay)) = self.auto_advance_alarm() {
+                    schedule_message(alarm, delay);
+                }
                 return;
             }
 
@@ -2226,7 +2233,28 @@ impl Game {
         self.leaderboard.remove(watcher_id);
 
         if let Some(team_manager) = &mut self.team_manager {
+            // A team keeps the points of someone removed, and with them the
+            // answer that earned them.
+            if let Some(team) = team_manager.get_team(watcher_id) {
+                for recap in &mut self.recap {
+                    let given = [team, watcher_id]
+                        .into_iter()
+                        .filter_map(|id| recap.answers.remove(&id))
+                        .min_by_key(|given| given.answered_at);
+                    if let Some(given) = given {
+                        recap.answers.insert(team, given);
+                    }
+                }
+            }
+            let team = team_manager.team_members(watcher_id).unwrap_or_default();
             team_manager.remove_player(watcher_id);
+            if matches!(self.state, State::TeamDisplay) {
+                for member in team {
+                    if member != watcher_id {
+                        self.send_teammates(member, &tunnel_finder);
+                    }
+                }
+            }
         }
         self.names.remove_name(&watcher_id);
         self.watchers.remove_watcher(watcher_id);

@@ -42,6 +42,22 @@ impl SharedGame {
         let game = guard.as_deref()?;
         Some(f(game))
     }
+
+    pub fn with_game_raw_mut<R>(&self, f: impl FnOnce(&mut Game) -> R) -> Option<R> {
+        let mut guard = self.0.write();
+        let game = guard.as_deref_mut()?;
+        Some(f(game))
+    }
+}
+
+fn is_done(game: &Game) -> bool {
+    matches!(game.state, game::State::Done)
+}
+
+/// Anyone may join a game that is going on. A finished one only has its results
+/// left to show, to those who were there.
+fn is_open_to(game: &Game, watcher_id: Id) -> bool {
+    !is_done(game) || game.watchers.has_watcher(watcher_id)
 }
 
 #[derive(Default)]
@@ -92,7 +108,8 @@ impl GameManager {
 
     /// Puts someone in a game over `session`: whoever `watcher_id` already is
     /// there, or else a newcomer who gets asked for a name. A connection they
-    /// had before is closed.
+    /// had before is closed. A finished game takes back those who were in it,
+    /// for its results, and nobody else.
     ///
     /// The game's lock is held from start to finish, here and in
     /// [`Self::detach`], so an old connection closing late can't be taken for
@@ -103,12 +120,17 @@ impl GameManager {
         watcher_id: Id,
         session: &Session,
     ) -> Result<Result<(), watcher::Error>, GameVanish> {
-        self.with_game_mut(game_id, |game| {
-            if let Some(replaced) = self.watcher_mapping.insert(watcher_id, session.clone()) {
-                replaced.close_replaced();
-            }
-            game.rejoin(watcher_id, SampledTick::sample(), |id| self.tunnel_finder(id))
-        })
+        self.games[game_id]
+            .with_game_raw_mut(|game| {
+                if !is_open_to(game, watcher_id) {
+                    return Err(GameVanish {});
+                }
+                if let Some(replaced) = self.watcher_mapping.insert(watcher_id, session.clone()) {
+                    replaced.close_replaced();
+                }
+                Ok(game.rejoin(watcher_id, SampledTick::sample(), |id| self.tunnel_finder(id)))
+            })
+            .unwrap_or(Err(GameVanish {}))
     }
 
     /// Takes a closed connection out of its game. Does nothing for one that has
@@ -130,10 +152,18 @@ impl GameManager {
         self.with_game(game_id, |game| game.is_deserted(|id| self.tunnel_finder(id)))
     }
 
-    pub fn is_game_done(&self, game_id: GameId) -> Result<bool, GameVanish> {
+    /// Whether a connection naming `watcher_id`, if it names anyone, has
+    /// something to hear from a game.
+    pub fn admits(&self, game_id: GameId, watcher_id: Option<Id>) -> Result<(), GameVanish> {
         self.games[game_id]
-            .with_game_raw(|game| matches!(game.state, game::State::Done))
+            .with_game_raw(|game| watcher_id.map_or_else(|| !is_done(game), |id| is_open_to(game, id)))
+            .filter(|&admitted| admitted)
+            .map(|_| ())
             .ok_or(GameVanish {})
+    }
+
+    pub fn is_game_done(&self, game_id: GameId) -> Result<bool, GameVanish> {
+        self.games[game_id].with_game_raw(is_done).ok_or(GameVanish {})
     }
 
     pub fn receive_message<F: Fn(AlarmMessage, Duration)>(
@@ -193,7 +223,11 @@ mod tests {
             .join()
             .unwrap();
         let host = Id::from_rng(&mut crate::tick::SecureRng);
-        let fuiz = serde_json::from_value(json!({ "title": "Quiz", "slides": [] })).unwrap();
+        let question = json!({ "TypeAnswer": {
+            "title": "Question", "media": null, "introduce_slide": null, "introduce_question": null,
+            "time_limit": null, "points_awarded": 1000, "answers": ["yes"],
+        } });
+        let fuiz = serde_json::from_value(json!({ "title": "Quiz", "slides": [question] })).unwrap();
         let settings = fuiz::settings::Settings::default();
         let game_id = manager.add_game(fuiz, Options::default(), host, &settings);
         (manager, game_id, host)
@@ -264,6 +298,44 @@ mod tests {
 
         manager.detach(game_id, host, &session);
         assert!(manager.is_deserted(game_id).unwrap());
+    }
+
+    #[test]
+    fn a_finished_game_shows_its_results_to_those_who_were_there() {
+        let (manager, game_id, host) = game();
+        let (host_session, _host_queue) = Session::queued();
+        manager.attach(game_id, host, &host_session).unwrap().unwrap();
+        let (ada, ada_session, _ada_queue) = join(&manager, game_id, "Ada");
+        manager.detach(game_id, ada, &ada_session);
+        // To the results of the only question, and to the end.
+        let on_slide = |phase| json!({ "Slide": { "TypeAnswer": { "index": 0, "phase": phase } } });
+        let screens = ["Unstarted", "Question", "Answers"].map(on_slide);
+        for screen in std::iter::once(json!("Lobby")).chain(screens) {
+            let next = serde_json::from_value(json!({ "Host": { "Next": screen } })).unwrap();
+            send(&manager, game_id, host, next);
+        }
+        send(&manager, game_id, host, IncomingMessage::Host(IncomingHostMessage::End));
+        manager.detach(game_id, host, &host_session);
+        assert!(manager.exists(game_id).is_err());
+
+        for id in [host, ada] {
+            manager.admits(game_id, Some(id)).unwrap();
+            let (session, mut queue) = Session::queued();
+            manager.attach(game_id, id, &session).unwrap().unwrap();
+            let sent = drain(&mut queue);
+            assert!(sent.iter().any(|sent| sent.contains("Summary")), "{sent:?}");
+        }
+
+        let stranger = Id::from_rng(&mut crate::tick::SecureRng);
+        let (session, _queue) = Session::queued();
+        assert!(manager.admits(game_id, None).is_err());
+        assert!(manager.admits(game_id, Some(stranger)).is_err());
+        assert!(manager.attach(game_id, stranger, &session).is_err());
+        assert!(manager.tunnel_finder(stranger).is_none());
+
+        manager.remove_game(game_id);
+        assert!(manager.admits(game_id, Some(ada)).is_err());
+        assert!(manager.attach(game_id, ada, &session).is_err());
     }
 
     #[test]

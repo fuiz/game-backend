@@ -519,7 +519,7 @@ fn a_typed_answer_is_kept_to_a_sensible_length() {
     room.go_to("Answers");
     room.answer(ada, IncomingPlayerMessage::StringAnswer("ä".repeat(100_000)));
 
-    let shown = serde_json::to_string(&room.heard(ada, "AnswersResults")).unwrap();
+    let shown = serde_json::to_string(&room.heard(room.host, "AnswersResults")).unwrap();
     assert!(shown.contains('ä'));
     assert!(shown.len() < 2000, "{} bytes", shown.len());
 }
@@ -711,4 +711,322 @@ fn only_the_host_can_end_a_game() {
     let ada = room.join("Ada");
     room.send(ada, IncomingMessage::Host(IncomingHostMessage::End));
     assert_eq!(room.phase(), "Lobby");
+}
+
+#[test]
+fn the_team_screen_moves_on_by_itself_when_asked_to() {
+    let mut options = teams_of(2);
+    options.auto_advance = AutoAdvance {
+        enabled: true,
+        team_display: Some(Duration::from_secs(3)),
+        ..AutoAdvance::default()
+    };
+    let mut room = Room::new(&[choice()], options);
+    room.join("Ada");
+    room.join("Bea");
+    room.next();
+    assert!(matches!(room.game.state, State::TeamDisplay));
+    assert_eq!(room.heard(room.host, "AutoAdvance")[0]["next"]["remaining"], 3000);
+
+    room.ring();
+    assert_eq!(room.phase(), "Unstarted");
+}
+
+#[test]
+fn teammates_answering_at_once_get_the_points_of_the_answer_they_are_shown() {
+    for _ in 0..20 {
+        let mut room = Room::new(&[choice()], teams_of(2));
+        let ada = room.join("Ada");
+        let bea = room.join("Bea");
+        room.go_to("Answers");
+        room.answer(ada, RIGHT);
+        room.answer(bea, IncomingPlayerMessage::IndexAnswer(1));
+        room.go_to("AnswersResults");
+        room.next();
+
+        let entry = &room.heard(ada, "RecapEntry")[0];
+        assert_eq!(entry["points"] != 0, entry["verdict"] == "Correct", "{entry}");
+        assert_eq!(entry["answer"], room.heard(bea, "RecapEntry")[0]["answer"]);
+    }
+}
+
+#[test]
+fn a_team_keeps_the_answer_of_someone_removed_since() {
+    let mut room = Room::new(&[choice(), choice()], teams_of(2));
+    let ada = room.join("Ada");
+    let bea = room.join("Bea");
+    room.go_to("Answers");
+    room.answer(ada, RIGHT);
+    room.go_to("AnswersResults");
+    room.next();
+    room.tell(IncomingHostMessage::Kick("Ada".to_owned()));
+
+    let sent = room.come_back(bea);
+    let recap = sent.iter().find_map(|m| find(m, "Recap")).unwrap();
+    assert_eq!(recap[0]["verdict"], "Correct", "{recap}");
+    assert_eq!(recap[0]["points"], 1000);
+}
+
+#[test]
+fn someone_removed_from_the_team_screen_is_off_their_teammates_lists() {
+    let mut room = Room::new(&[choice()], teams_of(2));
+    room.join("Ada");
+    let bea = room.join("Bea");
+    room.next();
+    assert_eq!(room.heard(bea, "Teammates"), [serde_json::json!(["Ada"])]);
+    room.forget_sent();
+
+    room.tell(IncomingHostMessage::Kick("Ada".to_owned()));
+    assert_eq!(room.heard(bea, "Teammates"), [serde_json::json!([])]);
+}
+
+#[test]
+fn a_letter_counts_the_same_however_the_keyboard_wrote_it() {
+    let (whole, in_parts) = ("caf\u{e9}", "cafe\u{301}");
+    for (accepted, typed) in [(whole, in_parts), (in_parts, whole), (in_parts, in_parts)] {
+        let question = slide("TypeAnswer", &serde_json::json!({ "answers": [accepted] }));
+        let mut room = Room::new(&[question], Options::default());
+        let ada = room.join("Ada");
+        room.go_to("Answers");
+        room.answer(ada, IncomingPlayerMessage::StringAnswer(typed.to_owned()));
+        room.go_to("AnswersResults");
+        // Pages look for the right answers among the results by the host's spelling.
+        let results = &room.heard(room.host, "AnswersResults")[0]["results"];
+        assert_eq!(results, &serde_json::json!([[accepted, 1]]));
+        room.next();
+        assert_eq!(room.heard(ada, "RecapEntry")[0]["verdict"], "Correct");
+    }
+
+    let cloud = serde_json::json!({ "mode": "WordCloud", "max_entries": 3, "max_entry_length": 40 });
+    let mut room = Room::new(&[slide("FreeText", &cloud)], Options::default());
+    let ada = room.join("Ada");
+    let bea = room.join("Bea");
+    room.go_to("Answers");
+    for (player, word) in [(ada, whole), (bea, in_parts)] {
+        room.answer(player, IncomingPlayerMessage::StringArrayAnswer(strings(&[word])));
+    }
+    let results = room.heard(room.host, "AnswersResults")[0]["results"].to_string();
+    assert_eq!(results.matches("caf").count(), 1, "{results}");
+}
+
+#[test]
+fn what_everyone_typed_is_told_to_the_host_alone() {
+    let mut room = Room::new(&[type_answer()], Options::default());
+    let ada = room.join("Ada");
+    let bea = room.join("Bea");
+    room.go_to("Answers");
+    room.answer(ada, IncomingPlayerMessage::StringAnswer("no".to_owned()));
+    room.answer(bea, IncomingPlayerMessage::StringAnswer("yes".to_owned()));
+
+    let everything = serde_json::json!([["no", 1], ["yes", 1]]);
+    for again in [false, true] {
+        for (id, results) in [(room.host, everything.clone()), (ada, serde_json::json!([]))] {
+            if again {
+                room.come_back(id);
+            }
+            let shown = &room.heard(id, "AnswersResults")[0];
+            assert_eq!(shown["results"], results);
+            assert_eq!(shown["answers"], serde_json::json!(["yes"]));
+        }
+    }
+}
+
+/// Every type of question, the phase that takes its answers, and two answers.
+fn answers_to_everything() -> [(Json, &'static str, IncomingPlayerMessage, IncomingPlayerMessage); 10] {
+    use IncomingPlayerMessage::{IndexAnswer, IndexArrayAnswer, NumberAnswer, StringAnswer, StringArrayAnswer};
+
+    let several = serde_json::json!({ "answer_mode": "MultipleAnswers", "answers": [
+        { "correct": true, "content": { "Text": "a" } },
+        { "correct": true, "content": { "Text": "b" } },
+        { "correct": false, "content": { "Text": "c" } },
+    ] });
+    let circle =
+        serde_json::json!({ "Ellipse": { "center": { "x": 0.5, "y": 0.5 }, "radius_x": 0.3, "radius_y": 0.3 } });
+    let point = |x| IncomingPlayerMessage::PointAnswer { x, y: 0.5 };
+    let texts = |items: &[&str]| StringArrayAnswer(strings(items));
+    [
+        (
+            slide("MultipleChoice", &several),
+            "Answers",
+            IndexArrayAnswer(vec![1, 0]),
+            IndexArrayAnswer(vec![0]),
+        ),
+        (choice(), "Answers", RIGHT, IndexAnswer(1)),
+        (
+            type_answer(),
+            "Answers",
+            StringAnswer(" Yes ".to_owned()),
+            StringAnswer("no".to_owned()),
+        ),
+        (
+            order(),
+            "Answers",
+            texts(&["a", "b", "c", "d"]),
+            texts(&["b", "a", "c", "d"]),
+        ),
+        (
+            slide(
+                "Slider",
+                &serde_json::json!({ "range": { "min": 0, "max": 10, "step": 1 }, "correct": 3, "tolerance": 1 }),
+            ),
+            "Answers",
+            NumberAnswer(3.0),
+            NumberAnswer(4.0),
+        ),
+        (
+            slide("Pin", &serde_json::json!({ "correct_area": circle })),
+            "Answers",
+            point(0.5),
+            point(0.6),
+        ),
+        (
+            slide(
+                "Poll",
+                &serde_json::json!({ "answers": [{ "Text": "a" }, { "Text": "b" }], "points_awarded": 0 }),
+            ),
+            "Answers",
+            IndexAnswer(0),
+            IndexAnswer(1),
+        ),
+        (
+            slide("Scale", &serde_json::json!({ "scale": "Nps", "points_awarded": 0 })),
+            "Answers",
+            NumberAnswer(3.0),
+            NumberAnswer(4.0),
+        ),
+        (
+            slide(
+                "FreeText",
+                &serde_json::json!({ "max_entries": 3, "points_awarded": 0 }),
+            ),
+            "Answers",
+            texts(&["sun", " sea "]),
+            texts(&["sun"]),
+        ),
+        (
+            slide("Brainstorm", &serde_json::json!({ "points_awarded": 0 })),
+            "Voting",
+            IndexArrayAnswer(vec![0, 1]),
+            IndexArrayAnswer(vec![1]),
+        ),
+    ]
+}
+
+/// A page that lost its connection sends its answer again, not knowing that the
+/// first copy arrived.
+#[test]
+fn the_same_answer_again_keeps_its_first_time() {
+    for (question, open, first, second) in answers_to_everything() {
+        let answered_at = |later: Option<&IncomingPlayerMessage>| {
+            let mut room = Room::new(std::slice::from_ref(&question), Options::default());
+            let ada = room.join("Ada");
+            let bea = room.join("Bea");
+            if open == "Voting" {
+                room.go_to("Ideas");
+                room.answer(bea, IncomingPlayerMessage::StringArrayAnswer(strings(&["swim", "run"])));
+            }
+            room.go_to(open);
+            room.wait(1000);
+            room.answer(ada, first.clone());
+            room.wait(4000);
+            if let Some(later) = later {
+                room.leave(ada);
+                room.come_back(ada);
+                room.answer(ada, later.clone());
+            }
+            let counted = room.come_back(room.host);
+            assert_eq!(
+                counted.iter().find_map(|m| find(m, "answered_count")),
+                Some(1.into()),
+                "{question}"
+            );
+            let shown = match &room.game.state {
+                State::Slide(current) => current.state.player_answers(),
+                _ => unreachable!(),
+            };
+            room.go_to("AnswersResults");
+            room.next();
+            let given = room.game.recap[0].answers[&ada].clone();
+            let points = room.game.score(ada).map(|score| score.points);
+            (
+                given.answered_at,
+                points,
+                shown.into_iter().find(|(id, _)| *id == ada).unwrap().1,
+            )
+        };
+
+        let once = answered_at(None);
+        assert_eq!(answered_at(Some(&first)), once, "{question}");
+        let changed = answered_at(Some(&second));
+        assert!(changed.0 > once.0, "{question}");
+        assert_ne!(changed.2, once.2, "{question}");
+    }
+}
+
+#[test]
+fn ideas_sent_again_are_not_added_twice() {
+    let mut room = Room::new(
+        &[slide(
+            "Brainstorm",
+            &serde_json::json!({ "max_ideas_per_player": 3, "points_awarded": 0 }),
+        )],
+        Options::default(),
+    );
+    let ada = room.join("Ada");
+    room.join("Bea");
+    room.go_to("Ideas");
+    for _ in 0..2 {
+        room.answer(ada, IncomingPlayerMessage::StringArrayAnswer(strings(&["swim", "run"])));
+        room.wait(1000);
+    }
+    let sent = room.come_back(room.host);
+    assert_eq!(
+        sent.iter().find_map(|m| find(m, "ideas")),
+        Some(serde_json::json!(["swim", "run"]))
+    );
+    assert_eq!(sent.iter().find_map(|m| find(m, "answered_count")), Some(1.into()));
+}
+
+#[test]
+fn whoever_gave_ideas_without_voting_has_answered() {
+    let mut room = Room::new(
+        &[slide(
+            "Brainstorm",
+            &serde_json::json!({ "max_ideas_per_player": 3, "points_awarded": 0 }),
+        )],
+        Options::default(),
+    );
+    let [ada, bea, cal, dan] = ["Ada", "Bea", "Cal", "Dan"].map(|name| room.join(name));
+    room.go_to("Ideas");
+    room.answer(
+        ada,
+        IncomingPlayerMessage::StringArrayAnswer(strings(&["swim", " run "])),
+    );
+    // An idea that was on the board already is still what this player said.
+    room.answer(bea, IncomingPlayerMessage::StringArrayAnswer(strings(&["Swim"])));
+    room.go_to("Voting");
+    room.answer(bea, IncomingPlayerMessage::IndexArrayAnswer(vec![1]));
+    room.answer(cal, IncomingPlayerMessage::IndexArrayAnswer(vec![0]));
+    room.go_to("AnswersResults");
+
+    room.tell(IncomingHostMessage::RequestResponses);
+    assert_eq!(
+        room.heard(room.host, "PlayerResponses"),
+        [serde_json::json!([
+            { "name": "Ada", "answer": "swim, run" },
+            { "name": "Bea", "answer": "run" },
+            { "name": "Cal", "answer": "swim" },
+        ])]
+    );
+
+    room.next();
+    for (id, answer, verdict) in [
+        (ada, serde_json::json!("swim, run"), "Recorded"),
+        (bea, serde_json::json!("Swim"), "Recorded"),
+        (cal, serde_json::json!("swim"), "Recorded"),
+        (dan, Json::Null, "Unanswered"),
+    ] {
+        let entry = &room.heard(id, "RecapEntry")[0];
+        assert_eq!((&entry["answer"], &entry["verdict"]), (&answer, &verdict.into()));
+    }
 }

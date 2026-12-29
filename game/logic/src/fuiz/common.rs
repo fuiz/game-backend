@@ -251,8 +251,21 @@ pub trait AnswerHandler<AnswerType>: HasSlideCore {
     ///
     /// Updates the live-answered counter when this is the first answer from
     /// `id` (so a player overwriting their own answer doesn't double-count).
-    fn record_answer_at(&mut self, id: Id, answer: AnswerType, now: Timestamp) {
+    ///
+    /// The same answer again keeps its first time: a page that lost its
+    /// connection sends its answer once more, not knowing that it arrived.
+    fn record_answer_at(&mut self, id: Id, answer: AnswerType, now: Timestamp)
+    where
+        AnswerType: PartialEq,
+    {
         let transformed_answer = self.transform_answer(answer);
+        if self
+            .user_answers()
+            .get(&id)
+            .is_some_and(|(known, _)| *known == transformed_answer)
+        {
+            return;
+        }
         let was_new = self.user_answers_mut().insert(id, (transformed_answer, now)).is_none();
         if was_new {
             *self.live_answered_count_mut() += 1;
@@ -262,7 +275,10 @@ pub trait AnswerHandler<AnswerType>: HasSlideCore {
     /// Records a player's answer stamped with the current time, for tests;
     /// message paths use [`Self::record_answer_at`].
     #[cfg(test)]
-    fn record_answer(&mut self, id: Id, answer: AnswerType) {
+    fn record_answer(&mut self, id: Id, answer: AnswerType)
+    where
+        AnswerType: PartialEq,
+    {
         self.record_answer_at(id, answer, crate::time::test_now());
     }
 
@@ -468,7 +484,7 @@ pub(crate) fn add_scores_to_leaderboard<F: TunnelFinder, AnswerType: Clone, A: A
     // Pre-size to the answerer count: there's at most one map entry per
     // distinct group, and the answer set bounds that. Avoids 0-to-N rawtable
     // rehashes, which would cost ~3% of full_game at 4000 players.
-    let mut earliest_per_group: FxHashMap<Id, (u64, Timestamp)> =
+    let mut earliest_per_group: FxHashMap<Id, (u64, (Timestamp, Id))> =
         FxHashMap::with_capacity_and_hasher(slide.user_answers().len(), FxBuildHasher);
     for (id, (answer, instant)) in slide.user_answers() {
         let multiplier = slide.score_multiplier(answer);
@@ -478,16 +494,19 @@ pub(crate) fn add_scores_to_leaderboard<F: TunnelFinder, AnswerType: Clone, A: A
             slide.max_points(),
         );
         let score = (time_score as f64 * multiplier) as u64;
+        // Teammates may well answer in the same instant: the worker's clock
+        // stands still between messages. The recap breaks that tie by id too.
+        let turn = (*instant, *id);
         let key = leaderboard_id(*id);
         earliest_per_group
             .entry(key)
-            .and_modify(|(existing_score, existing_instant)| {
-                if instant < existing_instant {
+            .and_modify(|(existing_score, existing_turn)| {
+                if turn < *existing_turn {
                     *existing_score = score;
-                    *existing_instant = *instant;
+                    *existing_turn = turn;
                 }
             })
-            .or_insert((score, *instant));
+            .or_insert((score, turn));
     }
 
     let mut scores: Vec<(Id, u64)> = earliest_per_group

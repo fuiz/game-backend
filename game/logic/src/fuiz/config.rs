@@ -483,7 +483,7 @@ impl SlideState {
                 index,
                 count,
             )),
-            Self::TypeAnswer(s) => SyncMessage::TypeAnswer(s.state_message(now, index, count)),
+            Self::TypeAnswer(s) => SyncMessage::TypeAnswer(s.state_message(now, watcher_kind, index, count)),
             Self::Order(s) => SyncMessage::Order(s.state_message(now, index, count)),
             Self::Slider(s) => SyncMessage::Slider(s.state_message(now, index, count)),
             Self::Scale(s) => SyncMessage::Scale(s.state_message(now, index, count)),

@@ -17,6 +17,7 @@ use itertools::Itertools;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use serde_with::DurationMilliSeconds;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::tick::Tick;
 use crate::time::Timestamp;
@@ -376,10 +377,11 @@ impl AnswerHandler<Vec<String>> for State {
 
 impl SlideConfig {
     /// Trims an entry, truncates it to the configured length, and, for word
-    /// clouds, lowercases it so casing variants pile into one word.
+    /// clouds, lowercases it so casing variants pile into one word. So do the
+    /// two ways keyboards write a letter with an accent.
     fn normalize(&self, entry: &str) -> String {
         let trimmed = entry.trim();
-        let truncated: String = trimmed.chars().take(self.max_entry_length).collect();
+        let truncated: String = trimmed.nfc().take(self.max_entry_length).collect();
         match self.mode {
             Mode::WordCloud => truncated.to_lowercase(),
             Mode::OpenEnded => truncated,

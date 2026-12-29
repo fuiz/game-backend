@@ -66,6 +66,14 @@ impl super::common::Phase for Phase {
 /// `0.3 / 0.1` comes out just below 3, and `3 * 0.1` just above 0.3.
 const STEP_SLACK: f64 = 1e-6;
 
+/// How many decimals a number is written with, leaving out the noise of floats.
+fn decimals_of(value: f64) -> usize {
+    let text = format!("{value:.6}");
+    text.trim_end_matches('0')
+        .split_once('.')
+        .map_or(0, |(_, fraction)| fraction.len())
+}
+
 /// The numeric range a slider spans, plus the granularity players move in.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Range {
@@ -104,12 +112,12 @@ impl Range {
         }
     }
 
-    /// How many decimals a value on this range needs, taken from the step: a
-    /// slider of tenths reads "3.4", not "3.4000000000000004". Matches the
-    /// website's `formatSliderValue`.
+    /// How many decimals the stops on this range need, taken from the step and
+    /// from where it starts: a slider of tenths reads "3.4", not
+    /// "3.4000000000000004", and whole steps from 0.5 stop at 1.5, not at 2.
+    /// Matches the website's `formatSliderValue`.
     fn decimals(&self) -> usize {
-        let step = self.step.to_string();
-        step.split_once('.').map_or(0, |(_, fraction)| fraction.len().min(6))
+        decimals_of(self.step).max(decimals_of(self.min))
     }
 
     /// Clamps `value` into the range and snaps it to the nearest grid point.
@@ -399,8 +407,13 @@ impl AnswerHandler<f64> for State {
     }
 
     fn describe_answer(&self, answer: &f64) -> String {
-        let value = format!("{answer:.*}", self.config.range.decimals());
+        // The right answer or the tolerance can be finer than the steps.
+        let decimals = self.config.range.decimals().max(decimals_of(*answer));
+        // Adding zero turns "-0" into "0".
+        let value = format!("{:.decimals$}", answer + 0.0);
         match self.config.unit.as_deref() {
+            // "20 km" but "20%", as the website writes them.
+            Some(unit) if unit.starts_with(char::is_alphabetic) => format!("{value}\u{a0}{unit}"),
             Some(unit) => format!("{value}{unit}"),
             None => value,
         }
@@ -816,6 +829,30 @@ mod tests {
         // 0.1 * 3 is 0.30000000000000004 in floating point.
         assert_eq!(state.describe_answer(&range.snap(0.3)), "0.3");
         assert_eq!(state.describe_correct_answer().as_deref(), Some("0.5 ± 0.1"));
+    }
+
+    #[test]
+    fn numbers_finer_than_the_steps_are_described_in_full() {
+        let range = |min, step| Range { min, max: 100.0, step };
+        let halves = config(range(0.5, 1.0), 3.5, 0.5).to_state();
+        assert_eq!(halves.describe_answer(&1.5), "1.5");
+        assert_eq!(halves.describe_correct_answer().as_deref(), Some("3.5 ± 0.5"));
+        let tenths = config(range(0.0, 0.1), 3.24, 0.05).to_state();
+        assert_eq!(tenths.describe_correct_answer().as_deref(), Some("3.24 ± 0.05"));
+        assert_eq!(tenths.describe_answer(&-0.0), "0.0");
+        assert_eq!(
+            config(range(0.0, 10.0), 20.0, 0.0).to_state().describe_answer(&20.0),
+            "20"
+        );
+    }
+
+    #[test]
+    fn a_unit_in_letters_stands_apart_from_its_number() {
+        for (unit, described) in [("km", "20\u{a0}km"), ("%", "20%"), ("°C", "20°C")] {
+            let mut config = config(Range::default(), 20.0, 0.0);
+            config.unit = Some(unit.to_owned());
+            assert_eq!(config.to_state().describe_answer(&20.0), described);
+        }
     }
 
     #[test]

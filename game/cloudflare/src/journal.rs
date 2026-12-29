@@ -36,9 +36,12 @@ use worker::*;
 
 use crate::tick::SampledTick;
 
+/// The most keys storage takes in one write.
+const KEYS_AT_ONCE: usize = 128;
+
 /// Entries appended between snapshots. Each entry is one small write; a
-/// snapshot is one write per 64 KiB of state, so the interval trades a rarer
-/// large write against a longer replay on wake.
+/// snapshot is billed as one write per 64 KiB of state, so the interval trades
+/// a rarer large write against a longer replay on wake.
 const SNAPSHOT_INTERVAL: u64 = 128;
 
 /// Size of the pieces a snapshot is split into, under the 128 KiB ceiling on a
@@ -165,6 +168,10 @@ impl Journal {
     /// from the answer, so a replay starting here has to begin from the same
     /// set rather than guess at it.
     ///
+    /// It all goes in one write, so that an object stopped halfway is left with
+    /// the old snapshot or the new one and never with a mix, which nothing
+    /// could read. Only a game past 8 MB takes more than one.
+    ///
     /// # Errors
     ///
     /// Returns an error if a write fails.
@@ -174,21 +181,19 @@ impl Journal {
         snapshot: Snapshot,
         connected: &FxHashSet<watcher::Id>,
     ) -> Result<()> {
-        let chunks: Vec<Blob> = snapshot
-            .0
-            .chunks(CHUNK)
-            .map(|chunk| Blob { bytes: chunk.to_vec() })
-            .collect();
-
-        storage.put(COUNT, &chunks.len()).await?;
-        for (index, chunk) in chunks.into_iter().enumerate() {
-            if let Err(e) = storage.put(&format!("chunk_{index}"), &chunk).await {
-                console_error!("Error storing chunk: {:?}", e);
+        let mut values = js_sys::Object::new();
+        let mut count = 0;
+        for chunk in snapshot.0.chunks(CHUNK) {
+            if count > 0 && count % (KEYS_AT_ONCE - 3) == 0 {
+                storage.put_multiple_raw(std::mem::take(&mut values)).await?;
             }
+            set(&values, &format!("chunk_{count}"), &Blob { bytes: chunk.to_vec() })?;
+            count += 1;
         }
-
-        storage.put(CONNECTED, connected).await?;
-        storage.put(SNAPSHOT_SEQ, &self.seq.get()).await?;
+        set(&values, COUNT, &count)?;
+        set(&values, CONNECTED, connected)?;
+        set(&values, SNAPSHOT_SEQ, &self.seq.get())?;
+        storage.put_multiple_raw(values).await?;
         self.since_snapshot.set(0);
 
         Ok(())
@@ -202,6 +207,12 @@ impl Journal {
         self.seq.set(0);
         self.since_snapshot.set(0);
     }
+}
+
+/// Adds a value to those about to be stored, as [`Storage::put`] would store it.
+fn set(values: &js_sys::Object, key: &str, value: &impl Serialize) -> Result<()> {
+    js_sys::Reflect::set(values, &key.into(), &serde_wasm_bindgen::to_value(value)?)?;
+    Ok(())
 }
 
 /// Reassembles the snapshot from its chunks.

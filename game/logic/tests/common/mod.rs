@@ -5,6 +5,8 @@
 #![allow(dead_code)]
 
 use fuiz::{
+    fuiz::{common::SlideStateManager, config::SlideState},
+    game::{Game, HostScreen, SlidePosition, State},
     tick::{Rng, Tick},
     time::Timestamp,
     watcher::Id,
@@ -66,4 +68,58 @@ pub fn now() -> Timestamp {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
     Timestamp::from_nanos_since_epoch(u64::try_from(since_epoch.as_nanos()).unwrap_or(u64::MAX))
+}
+
+/// The screen a host looking at `game` names in its "Next".
+pub fn host_screen(game: &Game) -> HostScreen {
+    match &game.state {
+        State::WaitingScreen | State::TeamDisplay => HostScreen::Lobby,
+        State::Leaderboard(index) => HostScreen::Leaderboard { index: *index },
+        State::Done => HostScreen::Summary,
+        State::Slide(current) => {
+            let index = current.index;
+            HostScreen::Slide(match &current.state {
+                SlideState::MultipleChoice(s) => SlidePosition::MultipleChoice {
+                    index,
+                    phase: s.state(),
+                },
+                SlideState::TypeAnswer(s) => SlidePosition::TypeAnswer {
+                    index,
+                    phase: s.state(),
+                },
+                SlideState::Order(s) => SlidePosition::Order {
+                    index,
+                    phase: s.state(),
+                },
+                SlideState::Slider(s) => SlidePosition::Slider {
+                    index,
+                    phase: s.state(),
+                },
+                SlideState::Scale(s) => SlidePosition::Scale {
+                    index,
+                    phase: s.state(),
+                },
+                SlideState::Poll(s) => SlidePosition::Poll {
+                    index,
+                    phase: s.state(),
+                },
+                SlideState::Pin(s) => SlidePosition::Pin {
+                    index,
+                    phase: s.state(),
+                },
+                SlideState::FreeText(s) => SlidePosition::FreeText {
+                    index,
+                    phase: s.state(),
+                },
+                SlideState::Brainstorm(s) => SlidePosition::Brainstorm {
+                    index,
+                    phase: s.state(),
+                },
+                SlideState::InfoSlide(s) => SlidePosition::InfoSlide {
+                    index,
+                    phase: s.state(),
+                },
+            })
+        }
+    }
 }
