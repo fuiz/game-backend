@@ -266,13 +266,12 @@ const MAX_ANSWER_LENGTH: usize = 500;
 /// * `case_sensitive` - Whether to preserve case sensitivity
 ///
 /// # Returns
-/// * Cleaned answer string (trimmed and optionally lowercased)
+/// * Cleaned answer string (trimmed, with straight apostrophes, and optionally lowercased)
 fn clean_answer(answer: &str, case_sensitive: bool) -> String {
-    if case_sensitive {
-        answer.trim().to_string()
-    } else {
-        answer.trim().to_lowercase()
-    }
+    // Phones type the curly apostrophe and most keyboards the straight one, so
+    // which of them was used says nothing about whether the answer is right.
+    let answer = answer.trim().replace(['\u{2018}', '\u{2019}', '\u{02BC}'], "'");
+    if case_sensitive { answer } else { answer.to_lowercase() }
 }
 
 impl State {
@@ -693,5 +692,20 @@ mod tests {
     fn a_case_sensitive_slide_keeps_each_case() {
         let state = state(&["Paris", "paris"], true);
         assert_eq!(state.shown_answers(), vec!["Paris", "paris"]);
+    }
+
+    #[test]
+    fn any_apostrophe_is_right() {
+        for case_sensitive in [false, true] {
+            for accepted in ["Don't", "Don\u{2019}t"] {
+                let state = state(&[accepted], case_sensitive);
+                for typed in ["Don't", "Don\u{2019}t", "Don\u{2018}t", "Don\u{02BC}t"] {
+                    let answer = state.transform_answer(typed.to_owned());
+                    assert!(state.is_correct_answer(&answer), "{typed} for {accepted}");
+                }
+                let missing = state.transform_answer("Dont".to_owned());
+                assert!(!state.is_correct_answer(&missing));
+            }
+        }
     }
 }
