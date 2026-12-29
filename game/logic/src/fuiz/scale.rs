@@ -577,7 +577,7 @@ impl State {
 
         Results {
             counts,
-            average: (total_count > 0).then(|| sum as f64 / total_count as f64),
+            average: (total_count > 0).then_some(sum as f64 / total_count as f64),
             total_count,
             nps: (self.config.style == Style::Nps).then(|| self.nps_breakdown()),
         }

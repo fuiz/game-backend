@@ -623,7 +623,7 @@ impl State {
                     count,
                 })
                 .collect_vec(),
-            average: (total_count > 0).then(|| sum / total_count as f64),
+            average: (total_count > 0).then_some(sum / total_count as f64),
             correct_count,
             total_count,
         }
