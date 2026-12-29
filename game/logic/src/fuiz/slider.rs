@@ -388,7 +388,10 @@ impl AnswerHandler<f64> for State {
     }
 
     fn is_correct_answer(&self, answer: &f64) -> bool {
-        (answer - self.config.correct).abs() <= self.config.tolerance + f64::EPSILON
+        // Stops are computed as `min + index * step`, so 2.3 on a 0.1 grid comes
+        // out as 2.3000000000000003. Allow a sliver of a step for that rounding.
+        let slack = self.config.range.step * 1e-6;
+        (answer - self.config.correct).abs() <= self.config.tolerance + slack
     }
 
     fn describe_answer(&self, answer: &f64) -> String {
@@ -805,6 +808,44 @@ mod tests {
         // 0.1 * 3 is 0.30000000000000004 in floating point.
         assert_eq!(state.describe_answer(&range.snap(0.3)), "0.3");
         assert_eq!(state.describe_correct_answer().as_deref(), Some("0.5 ± 0.1"));
+    }
+
+    #[test]
+    fn every_tenth_is_right_for_itself_and_wrong_for_its_neighbours() {
+        let range = Range {
+            min: 0.0,
+            max: 10.0,
+            step: 0.1,
+        };
+        for tenths in 0..=100_i32 {
+            // Parsed from text, the way a quiz file spells it.
+            let correct: f64 = format!("{}.{}", tenths / 10, tenths % 10).parse().unwrap();
+            let state = config(range, correct, 0.0).to_state();
+            assert!(state.is_correct_answer(&range.snap(correct)), "{correct} is right");
+            for neighbour in [tenths - 1, tenths + 1] {
+                let neighbour = f64::from(neighbour) / 10.0;
+                assert!(!state.is_correct_answer(&neighbour), "{neighbour} isn't {correct}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_edge_of_the_tolerance_counts() {
+        let range = Range {
+            min: 0.0,
+            max: 10.0,
+            step: 0.1,
+        };
+        for tenths in 2..=98_i32 {
+            let state = config(range, f64::from(tenths) / 10.0, 0.2).to_state();
+            for (offset, right) in [(-3, false), (-2, true), (2, true), (3, false)] {
+                let answer = range.snap(f64::from(tenths + offset) / 10.0);
+                // Past either end the answer is clamped back onto the range.
+                if (0..=100).contains(&(tenths + offset)) {
+                    assert_eq!(state.is_correct_answer(&answer), right, "{answer} for {tenths}/10");
+                }
+            }
+        }
     }
 
     #[test]
