@@ -315,7 +315,7 @@ impl<N: names::NamingScheme> TeamManager<N> {
             let name = self.name_style.get_plural_name(rng);
 
             if let Ok(unique_name) = names.set_name(team_id, &name, profanity) {
-                return unique_name.to_string();
+                return unique_name;
             }
         }
     }

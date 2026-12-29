@@ -15,8 +15,9 @@ use rustc_hash::FxBuildHasher;
 use rustrict::CensorStr;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use unicode_normalization::UnicodeNormalization;
 
-use super::{game::Profanity, watcher::Id};
+use super::{game::Profanity, text::tidy, watcher::Id};
 
 /// Defines the style of automatically generated player names
 ///
@@ -135,7 +136,7 @@ pub enum Error {
 /// Key of a name in the prefix index. The lowercased name alone would let
 /// "ann" take the place of "Ann", so the name itself follows it.
 fn prefix_key(name: &str) -> String {
-    format!("{}\0{name}", name.to_ascii_lowercase())
+    format!("{}\0{name}", name.to_lowercase())
 }
 
 impl Names {
@@ -185,7 +186,8 @@ impl Names {
     /// # Arguments
     ///
     /// * `id` - The player ID to assign the name to
-    /// * `name` - The requested name (will be trimmed of whitespace)
+    /// * `name` - The requested name. Invisible characters and extra spaces are
+    ///   taken out, so nobody can take a name that looks like someone else's.
     /// * `profanity` - When [`Profanity::Censor`], reject names that the
     ///   rustrict profanity filter flags as inappropriate; with
     ///   [`Profanity::Allow`] the check is skipped entirely.
@@ -197,29 +199,26 @@ impl Names {
     ///
     /// # Errors
     ///
-    /// * `Error::TooLong` - Name exceeds 30 characters
+    /// * `Error::TooLong` - Name exceeds 30 bytes
     /// * `Error::Empty` - Name is empty after trimming whitespace
     /// * `Error::Sinful` - Name contains inappropriate content
     /// * `Error::Used` - Name is already taken by another player
     /// * `Error::Assigned` - Player already has a name assigned
-    pub fn set_name<'a>(&mut self, id: Id, name: &'a str, profanity: Profanity) -> Result<&'a str, Error> {
+    pub fn set_name(&mut self, id: Id, name: &str, profanity: Profanity) -> Result<String, Error> {
+        let name: String = rustrict::trim_whitespace(&tidy(name)).nfc().collect();
         if name.len() > 30 {
             return Err(Error::TooLong);
         }
-        let name = rustrict::trim_whitespace(name);
         if name.is_empty() {
             return Err(Error::Empty);
         }
         if matches!(profanity, Profanity::Censor) && name.is_inappropriate() {
             return Err(Error::Sinful);
         }
-        match self.map.insert_unique(NameEntry {
-            id,
-            name: name.to_owned(),
-        }) {
+        match self.map.insert_unique(NameEntry { id, name: name.clone() }) {
             Ok(()) => {
                 if let Some(index) = &mut self.prefix_index {
-                    index.insert(prefix_key(name), id);
+                    index.insert(prefix_key(&name), id);
                 }
                 Ok(name)
             }
@@ -261,7 +260,7 @@ impl Names {
         Some(entry.name)
     }
 
-    /// ASCII-case-insensitive prefix search backed by a sorted index. Returns
+    /// Case-insensitive prefix search backed by a sorted index. Returns
     /// up to `max_results` matches in alphabetical order, with `self_id`
     /// excluded. If any match equals `query` case-insensitively, that match
     /// is returned alone (exact-match disambiguation).
@@ -269,7 +268,7 @@ impl Names {
         let Some(index) = &self.prefix_index else {
             return Vec::new();
         };
-        let query_lower = query.to_ascii_lowercase();
+        let query_lower = query.to_lowercase();
         let mut matches: Vec<&str> = Vec::with_capacity(max_results);
 
         for (lower_name, &id) in index.range(query_lower.clone()..) {
@@ -287,7 +286,7 @@ impl Names {
             }
         }
 
-        if let Some(exact) = matches.iter().copied().find(|name| name.eq_ignore_ascii_case(query)) {
+        if let Some(exact) = matches.iter().copied().find(|name| name.to_lowercase() == query_lower) {
             return vec![exact];
         }
 
@@ -567,6 +566,45 @@ mod tests {
 
         names.remove_name(&lower);
         assert_eq!(names.prefix_search("BOB", searcher, 5), ["Bob"]);
+    }
+
+    #[test]
+    fn a_search_minds_no_case_in_any_alphabet() {
+        let mut names = Names::with_prefix_index();
+        for name in ["Анна", "Élodie", "Élise"] {
+            names.set_name(Id::new(), name, Profanity::Allow).unwrap();
+        }
+        assert_eq!(names.prefix_search("ан", Id::new(), 5), ["Анна"]);
+        assert_eq!(names.prefix_search("él", Id::new(), 5), ["Élise", "Élodie"]);
+        assert_eq!(names.prefix_search("ÉLODIE", Id::new(), 5), ["Élodie"]);
+    }
+
+    #[test]
+    fn a_name_that_looks_the_same_is_taken() {
+        let mut names = Names::default();
+        for name in ["Ann Lee", "Zoé"] {
+            names.set_name(Id::new(), name, Profanity::Allow).unwrap();
+        }
+        for name in [
+            "Ann  Lee",
+            "Ann\u{A0}Lee",
+            "An\u{200B}n Lee",
+            "An\u{200D}n Lee",
+            "\u{202E}Ann Lee",
+            "Zoe\u{301}",
+        ] {
+            assert_eq!(
+                names.set_name(Id::new(), name, Profanity::Allow),
+                Err(Error::Used),
+                "{name:?}"
+            );
+        }
+        // Joiners that belong to the name stay in it.
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+        assert_eq!(
+            names.set_name(Id::new(), family, Profanity::Allow).as_deref(),
+            Ok(family)
+        );
     }
 
     #[test]

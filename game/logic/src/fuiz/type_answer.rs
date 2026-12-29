@@ -24,14 +24,15 @@ use crate::{
     leaderboard::Leaderboard,
     session::TunnelFinder,
     teams::TeamManager,
+    text::{plain, tidy_dashes},
     watcher::{Id, ValueKind, Watchers},
 };
 
 use super::{
     super::game::IncomingPlayerMessage,
     common::{
-        AnswerHandler, PhasedSlide, ProceedFromSlideIntoSlide, QuestionReceiveMessage, SlideCore, SlideStateManager,
-        SlideTimer, get_answered_count, impl_slide_core,
+        ANSWER_GRACE, AnswerHandler, PhasedSlide, ProceedFromSlideIntoSlide, QuestionReceiveMessage, SlideCore,
+        SlideStateManager, SlideTimer, get_answered_count, impl_slide_core,
     },
     media::Media,
 };
@@ -147,6 +148,8 @@ impl SlideConfig {
                 .answers
                 .iter()
                 .map(|a| clean_answer(a, self.case_sensitive))
+                // A line the host left blank is no answer to get right.
+                .filter(|a| !a.is_empty())
                 .collect(),
         }
     }
@@ -190,7 +193,7 @@ pub enum UpdateMessage<'a> {
     /// Results of the game including correct answers and statistics of how many they got chosen
     AnswersResults {
         /// Correct answers
-        answers: Vec<&'a str>,
+        answers: Vec<String>,
         /// Statistics of how many times each answer was chosen
         results: Vec<(&'a str, usize)>,
         /// Case-sensitive check for answers
@@ -249,7 +252,7 @@ pub enum SyncMessage<'a> {
         /// Optional media content that accompanied the question
         media: Option<&'a Media>,
         /// Correct answers for this question
-        answers: Vec<&'a str>,
+        answers: Vec<String>,
         /// Statistics of player submissions: (answer_text, count)
         results: Vec<(&'a str, usize)>,
         /// Whether the answer matching was case-sensitive
@@ -267,24 +270,25 @@ const MAX_ANSWER_LENGTH: usize = 500;
 /// * `case_sensitive` - Whether to preserve case sensitivity
 ///
 /// # Returns
-/// * Cleaned answer string (trimmed, with straight apostrophes, and optionally lowercased)
+/// * Cleaned answer string (see [`plain`], and optionally lowercased)
 fn clean_answer(answer: &str, case_sensitive: bool) -> String {
-    // Phones type the curly apostrophe and most keyboards the straight one, so
-    // which of them was used says nothing about whether the answer is right.
-    let answer = answer.trim().replace(['\u{2018}', '\u{2019}', '\u{02BC}'], "'");
+    let answer = plain(answer);
     if case_sensitive { answer } else { answer.to_lowercase() }
 }
 
 impl State {
     /// The accepted answers as the host wrote them, one per spelling the slide
     /// tells apart: "Paris" and "paris" are one answer to a case-insensitive
-    /// slide, so it is shown once, in the host's first wording.
-    fn shown_answers(&self) -> Vec<&str> {
+    /// slide, so it is shown once, in the host's first wording. Pages compare
+    /// what was typed with these, and older ones know nothing of odd spaces and
+    /// dashes, so those are put right here.
+    fn shown_answers(&self) -> Vec<String> {
         self.config
             .answers
             .iter()
             .unique_by(|answer| clean_answer(answer, self.config.case_sensitive))
-            .map(String::as_str)
+            .map(|answer| tidy_dashes(answer))
+            .filter(|answer| !answer.is_empty())
             .collect_vec()
     }
 
@@ -340,7 +344,11 @@ impl AnswerHandler<String> for State {
         // look for it among the results by that.
         self.cleaned_answers
             .iter()
-            .filter(|accepted| accepted.nfc().eq(answer.nfc()))
+            .filter(|accepted| {
+                // Cleaned once more for games saved when cleaning did less.
+                let accepted = clean_answer(accepted, self.config.case_sensitive);
+                !accepted.is_empty() && accepted.nfc().eq(answer.nfc())
+            })
             .min()
             .cloned()
             .unwrap_or_else(|| answer.nfc().take(limit).collect())
@@ -365,7 +373,7 @@ impl AnswerHandler<String> for State {
     fn describe_correct_answer(&self) -> Option<String> {
         // Every accepted spelling would read as a list of alternatives, so the
         // first one the host wrote stands for them.
-        self.config.answers.first().cloned()
+        self.shown_answers().into_iter().next()
     }
 
     fn max_points(&self) -> u64 {
@@ -489,7 +497,7 @@ impl PhasedSlide<String> for State {
                             to: Phase::AnswersResults,
                         }
                         .into(),
-                        time_limit,
+                        time_limit + ANSWER_GRACE,
                     );
                 }
             }
@@ -736,5 +744,41 @@ mod tests {
                 assert!(!state.is_correct_answer(&missing));
             }
         }
+    }
+
+    #[test]
+    fn any_dash_or_space_is_right() {
+        for (spellings, other) in [
+            (["-5", "\u{2212}5", "\u{2013}5\u{200B}"], "5"),
+            (["New York", "New  York", "New\u{A0}York "], "NewYork"),
+        ] {
+            for accepted in spellings {
+                let state = state(&[accepted], false);
+                assert_eq!(state.shown_answers(), [spellings[0]]);
+                for typed in spellings {
+                    let answer = state.transform_answer(typed.to_owned());
+                    assert!(state.is_correct_answer(&answer), "{typed:?} for {accepted:?}");
+                }
+                let wrong = state.transform_answer(other.to_owned());
+                assert!(!state.is_correct_answer(&wrong));
+            }
+        }
+    }
+
+    #[test]
+    fn a_question_open_while_the_server_was_updated_still_takes_its_answers() {
+        let mut state = state(&["\u{2212}5"], false);
+        state.cleaned_answers = HashSet::from(["\u{2212}5".to_owned()]);
+        let answer = state.transform_answer("-5".to_owned());
+        assert!(state.is_correct_answer(&answer));
+    }
+
+    #[test]
+    fn a_blank_line_among_the_answers_is_not_an_answer() {
+        let state = state(&[" ", "Paris"], false);
+        assert_eq!(state.shown_answers(), ["Paris"]);
+        assert_eq!(state.describe_correct_answer().as_deref(), Some("Paris"));
+        let blank = state.transform_answer("  ".to_owned());
+        assert!(!state.is_correct_answer(&blank));
     }
 }

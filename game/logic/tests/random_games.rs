@@ -430,7 +430,12 @@ impl Table {
         let (screen, body) = self.fresh(self.host, ValueKind::Host);
         if let Some(left) = body["duration"].as_u64() {
             let (_, due) = self.alarm.as_ref().unwrap_or_else(|| panic!("nothing ends {screen}"));
-            assert_eq!(due.saturating_sub(self.now) / 1_000_000, left, "{screen}");
+            // Answers sent just before zero get half a second more to arrive.
+            let due = due.saturating_sub(self.now) / 1_000_000;
+            assert!(
+                (left..=left + 500).contains(&due),
+                "{screen}: {left} left, over in {due}"
+            );
         }
 
         if !matches!(self.game.state, State::WaitingScreen) {

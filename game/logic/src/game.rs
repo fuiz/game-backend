@@ -561,6 +561,10 @@ pub struct PlayerResponse<'a> {
     pub name: &'a str,
     /// What they answered, phrased by the slide that asked.
     pub answer: String,
+    /// In a brainstorm, `answer` holds the votes, or the ideas of someone who
+    /// didn't vote. This has both, each under its own name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brainstorm: Option<crate::fuiz::brainstorm::TakenPart>,
 }
 
 /// One team's membership, for the host's roster view.
@@ -976,7 +980,13 @@ impl Game {
             .state
             .player_answers()
             .into_iter()
-            .filter_map(|(id, answer)| self.names.get_name(&id).map(|name| PlayerResponse { name, answer }))
+            .filter_map(|(id, answer)| {
+                self.names.get_name(&id).map(|name| PlayerResponse {
+                    name,
+                    answer,
+                    brainstorm: current_slide.state.brainstorm(id),
+                })
+            })
             .collect_vec();
         responses.sort_unstable_by(|a, b| a.name.cmp(b.name));
 
@@ -1493,7 +1503,7 @@ impl Game {
         self.watchers
             .update_watcher_value(watcher, Value::Player(watcher::PlayerValue::Individual));
 
-        self.update_player_with_name(watcher, name, now, tunnel_finder);
+        self.update_player_with_name(watcher, &name, now, tunnel_finder);
 
         Ok(())
     }
@@ -1789,6 +1799,12 @@ impl Game {
             IncomingMessage::Host(IncomingHostMessage::Kick(target_name)) => {
                 if let Some(target_id) = self.names.get_id(&target_name) {
                     self.kick_watcher(target_id, &tunnel_finder);
+                    // They may have been the one everybody was waiting for.
+                    if let State::Slide(current_slide) = &self.state
+                        && current_slide.state.is_waiting_for_nobody(&self.watchers)
+                    {
+                        self.advance(schedule_message, tick, tunnel_finder);
+                    }
                 }
             }
             IncomingMessage::Host(IncomingHostMessage::RequestResponses) => {

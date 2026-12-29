@@ -26,8 +26,8 @@ use crate::{
 use super::{
     super::game::IncomingPlayerMessage,
     common::{
-        AnswerHandler, PhasedSlide, ProceedFromSlideIntoSlide, QuestionReceiveMessage, SlideCore, SlideStateManager,
-        SlideTimer, get_answered_count, impl_slide_core,
+        ANSWER_GRACE, AnswerHandler, PhasedSlide, ProceedFromSlideIntoSlide, QuestionReceiveMessage, SlideCore,
+        SlideStateManager, SlideTimer, get_answered_count, impl_slide_core,
     },
     config::{TextOrMedia, TextOrMediaRef},
     media::Media,
@@ -385,7 +385,7 @@ impl PhasedSlide<usize> for State {
                             to: Phase::AnswersResults,
                         }
                         .into(),
-                        time_limit,
+                        time_limit + ANSWER_GRACE,
                     );
                 }
             }

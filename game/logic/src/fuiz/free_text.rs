@@ -26,14 +26,15 @@ use crate::{
     leaderboard::Leaderboard,
     session::TunnelFinder,
     teams::TeamManager,
+    text::plain,
     watcher::{Id, ValueKind, Watchers},
 };
 
 use super::{
     super::game::IncomingPlayerMessage,
     common::{
-        AnswerHandler, PhasedSlide, ProceedFromSlideIntoSlide, QuestionReceiveMessage, SlideCore, SlideStateManager,
-        SlideTimer, get_answered_count, impl_slide_core,
+        ANSWER_GRACE, AnswerHandler, PhasedSlide, ProceedFromSlideIntoSlide, QuestionReceiveMessage, SlideCore,
+        SlideStateManager, SlideTimer, get_answered_count, impl_slide_core,
     },
     media::Media,
 };
@@ -377,14 +378,16 @@ impl AnswerHandler<Vec<String>> for State {
 
 impl SlideConfig {
     /// Trims an entry, truncates it to the configured length, and, for word
-    /// clouds, lowercases it so casing variants pile into one word. So do the
-    /// two ways keyboards write a letter with an accent.
+    /// clouds, evens out case, spaces, dashes and apostrophes so that words
+    /// that look alike pile into one. So do the two ways keyboards write a
+    /// letter with an accent. Nothing visible is left as an empty entry.
     fn normalize(&self, entry: &str) -> String {
-        let trimmed = entry.trim();
-        let truncated: String = trimmed.nfc().take(self.max_entry_length).collect();
+        let plain = plain(entry);
+        let truncate = |text: &str| text.nfc().take(self.max_entry_length).collect::<String>();
         match self.mode {
-            Mode::WordCloud => truncated.to_lowercase(),
-            Mode::OpenEnded => truncated,
+            Mode::WordCloud => truncate(&plain).to_lowercase(),
+            Mode::OpenEnded if plain.is_empty() => plain,
+            Mode::OpenEnded => truncate(entry.trim()),
         }
     }
 }
@@ -477,7 +480,7 @@ impl PhasedSlide<Vec<String>> for State {
                             to: Phase::AnswersResults,
                         }
                         .into(),
-                        time_limit,
+                        time_limit + ANSWER_GRACE,
                     );
                 }
             }
@@ -760,6 +763,17 @@ mod tests {
         );
         assert_eq!(results.total_entries, 3);
         assert_eq!(results.total_count, 3);
+    }
+
+    #[test]
+    fn words_that_look_alike_are_one_word_in_the_cloud() {
+        let cloud = config(Mode::WordCloud, 3);
+        assert_eq!(cloud.normalize("Don\u{2019}t  know"), cloud.normalize("don't know"));
+        for mode in [Mode::WordCloud, Mode::OpenEnded] {
+            assert_eq!(config(mode, 3).normalize(" \u{200B}"), "");
+        }
+        let written = "It\u{2019}s fine.\n\nReally";
+        assert_eq!(config(Mode::OpenEnded, 3).normalize(written), written);
     }
 
     #[test]

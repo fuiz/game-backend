@@ -11,7 +11,7 @@ use crate::{session::Tunnel, tick::testing::TestRng, time::Timestamp};
 
 /// A clock that stands where the test puts it.
 #[derive(Clone, Copy)]
-struct At(u64);
+struct At(u64, u64);
 
 impl Tick for At {
     type Rng = TestRng;
@@ -21,7 +21,7 @@ impl Tick for At {
     }
 
     fn rng(self) -> TestRng {
-        TestRng::seeded(7)
+        TestRng::seeded(self.1)
     }
 }
 
@@ -51,6 +51,7 @@ struct Room {
     lines: FxHashMap<Id, Line>,
     /// Nanoseconds since the epoch.
     now: u64,
+    seed: u64,
     alarm: RefCell<Option<(crate::AlarmMessage, Duration)>>,
 }
 
@@ -63,6 +64,7 @@ impl Room {
             host,
             lines: FxHashMap::default(),
             now: 1_700_000_000_000_000_000,
+            seed: 7,
             alarm: RefCell::default(),
         };
         room.lines.insert(host, Line::default());
@@ -79,7 +81,7 @@ impl Room {
         self.lines.insert(id, Line::default());
         let lines = &self.lines;
         self.game
-            .add_unassigned(id, At(self.now), |id| lines.get(&id).cloned())
+            .add_unassigned(id, At(self.now, self.seed), |id| lines.get(&id).cloned())
             .unwrap();
         id
     }
@@ -105,7 +107,7 @@ impl Room {
         self.lines.insert(id, Line::default());
         let lines = &self.lines;
         self.game
-            .rejoin(id, At(self.now), |id| lines.get(&id).cloned())
+            .rejoin(id, At(self.now, self.seed), |id| lines.get(&id).cloned())
             .unwrap();
         self.sent(id)
     }
@@ -117,7 +119,7 @@ impl Room {
             id,
             message,
             |message, delay| *alarm.borrow_mut() = Some((message, delay)),
-            At(self.now),
+            At(self.now, self.seed),
             |id| lines.get(&id).cloned(),
         );
     }
@@ -142,7 +144,7 @@ impl Room {
         self.game.receive_alarm(
             &message,
             |message, delay| *alarm.borrow_mut() = Some((message, delay)),
-            At(self.now),
+            At(self.now, self.seed),
             |id| lines.get(&id).cloned(),
         );
     }
@@ -334,7 +336,7 @@ fn joining_again_under_a_known_id_keeps_the_player() {
 
     let lines = &room.lines;
     room.game
-        .add_unassigned(id, At(room.now), |id| lines.get(&id).cloned())
+        .add_unassigned(id, At(room.now, room.seed), |id| lines.get(&id).cloned())
         .unwrap();
 
     assert_eq!(room.game.names.get_name(&id), Some(name.as_str()));
@@ -904,7 +906,10 @@ fn answers_to_everything() -> [(Json, &'static str, IncomingPlayerMessage, Incom
             texts(&["sun"]),
         ),
         (
-            slide("Brainstorm", &serde_json::json!({ "points_awarded": 0 })),
+            slide(
+                "Brainstorm",
+                &serde_json::json!({ "vote_time_limit": 10_000, "points_awarded": 0 }),
+            ),
             "Voting",
             IndexArrayAnswer(vec![0, 1]),
             IndexArrayAnswer(vec![1]),
@@ -1013,9 +1018,9 @@ fn whoever_gave_ideas_without_voting_has_answered() {
     assert_eq!(
         room.heard(room.host, "PlayerResponses"),
         [serde_json::json!([
-            { "name": "Ada", "answer": "swim, run" },
-            { "name": "Bea", "answer": "run" },
-            { "name": "Cal", "answer": "swim" },
+            { "name": "Ada", "answer": "swim, run", "brainstorm": { "ideas": ["swim", "run"], "votes": [] } },
+            { "name": "Bea", "answer": "run", "brainstorm": { "ideas": ["Swim"], "votes": ["run"] } },
+            { "name": "Cal", "answer": "swim", "brainstorm": { "ideas": [], "votes": ["swim"] } },
         ])]
     );
 
@@ -1029,4 +1034,164 @@ fn whoever_gave_ideas_without_voting_has_answered() {
         let entry = &room.heard(id, "RecapEntry")[0];
         assert_eq!((&entry["answer"], &entry["verdict"]), (&answer, &verdict.into()));
     }
+}
+
+#[test]
+fn only_a_brainstorm_tells_ideas_from_votes() {
+    let mut room = Room::new(&[choice()], Options::default());
+    let ada = room.join("Ada");
+    room.go_to("Answers");
+    room.answer(ada, RIGHT);
+    room.tell(IncomingHostMessage::RequestResponses);
+    assert_eq!(
+        room.heard(room.host, "PlayerResponses"),
+        [serde_json::json!([{ "name": "Ada", "answer": "Right" }])]
+    );
+}
+
+/// The clock on the phones says ten seconds; the server waits a little longer
+/// for what was sent just before it ran out.
+#[test]
+fn an_answer_given_in_the_last_moment_has_time_to_arrive() {
+    for (question, open, answer, _) in answers_to_everything() {
+        let mut room = Room::new(std::slice::from_ref(&question), Options::default());
+        let ada = room.join("Ada");
+        let bea = room.join("Bea");
+        if open == "Voting" {
+            room.go_to("Ideas");
+            room.answer(bea, IncomingPlayerMessage::StringArrayAnswer(strings(&["swim", "run"])));
+        }
+        room.go_to(open);
+        let closes = room.alarm.borrow().as_ref().expect("an alarm is set").1;
+        let shown = room.come_back(ada).iter().find_map(|m| find(m, "duration")).unwrap();
+        let shown = Duration::from_millis(shown.as_u64().unwrap());
+        assert_eq!(closes, shown + Duration::from_millis(500), "{question}");
+
+        room.wait(u64::try_from(shown.as_millis()).unwrap() + 200);
+        room.answer(ada, answer);
+        room.ring();
+        assert_eq!(room.phase(), "AnswersResults", "{question}");
+        let State::Slide(current) = &room.game.state else {
+            unreachable!()
+        };
+        assert!(
+            current.state.player_answers().iter().any(|(id, _)| *id == ada),
+            "{question}"
+        );
+    }
+
+    let mut room = Room::new(&[choice()], Options::default());
+    let ada = room.join("Ada");
+    room.join("Bea");
+    room.go_to("Answers");
+    room.wait(10_200);
+    room.answer(ada, RIGHT);
+    room.ring();
+    room.next();
+    assert_eq!(
+        room.game.score(ada).unwrap().points,
+        500,
+        "as much as at the last moment"
+    );
+}
+
+#[test]
+fn removing_the_only_one_who_has_not_answered_ends_the_question() {
+    for (question, open, answer, _) in answers_to_everything() {
+        let mut room = Room::new(std::slice::from_ref(&question), Options::default());
+        let ada = room.join("Ada");
+        room.join("Bea");
+        room.join("Cy");
+        if open == "Voting" {
+            room.go_to("Ideas");
+            room.answer(ada, IncomingPlayerMessage::StringArrayAnswer(strings(&["swim", "run"])));
+            // Two are still thinking.
+            room.tell(IncomingHostMessage::Kick("Cy".to_owned()));
+            assert_eq!(room.phase(), "Ideas");
+            room.tell(IncomingHostMessage::Kick("Bea".to_owned()));
+            assert_eq!(room.phase(), "Voting");
+            room.join("Bea");
+        } else {
+            room.go_to(open);
+            room.tell(IncomingHostMessage::Kick("Cy".to_owned()));
+        }
+        room.answer(ada, answer);
+        assert_eq!(room.phase(), open, "{question}");
+        room.tell(IncomingHostMessage::Kick("Bea".to_owned()));
+        assert_eq!(room.phase(), "AnswersResults", "{question}");
+
+        // The results are the host's to leave, whoever goes.
+        room.join("Dee");
+        room.tell(IncomingHostMessage::Kick("Dee".to_owned()));
+        assert_eq!(room.phase(), "AnswersResults", "{question}");
+    }
+}
+
+#[test]
+fn things_to_put_in_order_are_not_dealt_in_order() {
+    for (answers, may_be_in_order) in [(vec!["a", "b", "c"], false), (vec!["a", "b"], true)] {
+        let question = slide(
+            "Order",
+            &serde_json::json!({ "answers": answers, "axis_labels": { "from": null, "to": null } }),
+        );
+        let mut in_order = 0;
+        for seed in 0..60 {
+            let mut room = Room::new(std::slice::from_ref(&question), Options::default());
+            room.seed = seed;
+            room.join("Ada");
+            room.go_to("Answers");
+            let dealt = &room.heard(room.host, "AnswersAnnouncement")[0]["answers"];
+            in_order += usize::from(*dealt == serde_json::json!(answers));
+        }
+        assert_eq!(in_order > 0, may_be_in_order, "{answers:?}: {in_order}");
+    }
+}
+
+#[test]
+fn several_choices_are_told_in_the_order_shown() {
+    let (question, _, backwards, _) = answers_to_everything()[0].clone();
+    let mut room = Room::new(&[question], Options::default());
+    let ada = room.join("Ada");
+    room.go_to("Answers");
+    room.answer(ada, backwards);
+    room.tell(IncomingHostMessage::RequestResponses);
+    assert_eq!(room.heard(room.host, "PlayerResponses")[0][0]["answer"], "a, b");
+}
+
+#[test]
+fn ideas_that_look_alike_are_one_idea() {
+    let mut room = Room::new(
+        &[slide("Brainstorm", &serde_json::json!({ "points_awarded": 0 }))],
+        Options::default(),
+    );
+    let players = ["Ada", "Bea", "Cal", "Dan"].map(|name| room.join(name));
+    room.go_to("Ideas");
+    for (player, idea) in players
+        .into_iter()
+        .zip(["Don\u{2019}t  litter", "don't litter", "\u{200B}"])
+    {
+        room.answer(player, IncomingPlayerMessage::StringArrayAnswer(strings(&[idea])));
+    }
+    let board = room.come_back(room.host).iter().find_map(|m| find(m, "ideas"));
+    assert_eq!(board, Some(serde_json::json!(["Don\u{2019}t  litter"])));
+}
+
+/// Letters outside English take two bytes or more, and count as one all the same.
+#[test]
+fn a_question_may_be_as_long_in_any_alphabet() {
+    let settings = crate::settings::Settings::default();
+    let title = "\u{9898}".repeat(settings.question.max_title_length);
+    let answer = "\u{0639}".repeat(settings.answer_text.max_length);
+    let content = |text: &str| serde_json::json!({ "correct": true, "content": { "Text": text } });
+    let quiz = |title: &str, answer: &str| -> crate::fuiz::config::Fuiz {
+        serde_json::from_value(serde_json::json!({ "title": "Quiz", "slides": [
+            slide("MultipleChoice", &serde_json::json!({ "title": title, "answers": [content(answer), content("b")] })),
+            slide("Poll", &serde_json::json!({ "answers": [{ "Text": answer }, { "Text": "b" }], "points_awarded": 0 })),
+        ] }))
+        .unwrap()
+    };
+    let check = |quiz: crate::fuiz::config::Fuiz| garde::Validate::validate_with(&quiz, &settings);
+    check(quiz(&title, &answer)).unwrap();
+    assert!(check(quiz(&format!("{title}!"), &answer)).is_err());
+    assert!(check(quiz(&title, &format!("{answer}!"))).is_err());
 }

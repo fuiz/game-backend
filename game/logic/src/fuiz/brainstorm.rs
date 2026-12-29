@@ -16,6 +16,7 @@ use itertools::Itertools;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use serde_with::DurationMilliSeconds;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::tick::Tick;
 use crate::time::Timestamp;
@@ -25,14 +26,16 @@ use crate::{
     recap::{GivenAnswer, SlideRecap, Verdict},
     session::TunnelFinder,
     teams::TeamManager,
+    text::plain,
     watcher::{Id, ValueKind, Watchers},
 };
 
 use super::{
     super::game::IncomingPlayerMessage,
     common::{
-        AnswerHandler, PhasedSlide, ProceedFromSlideIntoSlide, QuestionReceiveMessage, SlideCore, SlideStateManager,
-        SlideTimer, all_players_answered, get_answered_count, impl_slide_core, should_announce_answered_count,
+        ANSWER_GRACE, AnswerHandler, PhasedSlide, ProceedFromSlideIntoSlide, QuestionReceiveMessage, SlideCore,
+        SlideStateManager, SlideTimer, all_players_answered, get_answered_count, impl_slide_core,
+        should_announce_answered_count,
     },
     media::Media,
 };
@@ -163,10 +166,24 @@ pub struct State {
     core: SlideCore<Phase>,
 }
 
+/// What one player did in a brainstorm, for the host's list of answers.
+#[derive(Debug, Serialize, Clone)]
+pub struct TakenPart {
+    /// The ideas they gave.
+    pub ideas: Vec<String>,
+    /// The ideas they voted for.
+    pub votes: Vec<String>,
+}
+
 impl SlideConfig {
     /// An idea as the board keeps it.
     fn trimmed_idea(&self, idea: &str) -> String {
         idea.trim().chars().take(self.max_idea_length).collect()
+    }
+
+    /// What two spellings of one idea share. Empty when nothing is visible.
+    fn idea_key(&self, idea: &str) -> String {
+        plain(&self.trimmed_idea(idea)).nfc().collect::<String>().to_lowercase()
     }
 
     /// Creates a new runtime state from this configuration
@@ -597,7 +614,7 @@ impl State {
                     to: Phase::Voting,
                 }
                 .into(),
-                time_limit,
+                time_limit + ANSWER_GRACE,
             );
         }
     }
@@ -642,7 +659,7 @@ impl State {
                     to: Phase::AnswersResults,
                 }
                 .into(),
-                time_limit,
+                time_limit + ANSWER_GRACE,
             );
         }
     }
@@ -696,24 +713,37 @@ impl State {
 
     /// Adds a player's ideas to the board, returning the newly accepted ones.
     ///
-    /// Ideas are matched case-insensitively so "Recycling" and "recycling"
-    /// don't split the vote, but the board keeps the first spelling it saw.
+    /// Ideas are matched by [`SlideConfig::idea_key`] so "Recycling" and
+    /// "recycling" don't split the vote, but the board keeps the first spelling it saw.
     fn accept_ideas(&mut self, ideas: Vec<String>) -> Vec<usize> {
         let mut added = Vec::new();
         for idea in ideas.into_iter().take(self.config.max_ideas_per_player) {
             if self.ideas.len() >= MAX_IDEAS_TOTAL {
                 break;
             }
-            let trimmed = self.config.trimmed_idea(&idea);
-            if trimmed.is_empty() {
+            let key = self.config.idea_key(&idea);
+            if key.is_empty() {
                 continue;
             }
-            if self.seen_ideas.insert(trimmed.to_lowercase()) {
-                self.ideas.push(trimmed);
+            if self.seen_ideas.insert(key) {
+                self.ideas.push(self.config.trimmed_idea(&idea));
                 added.push(self.ideas.len() - 1);
             }
         }
         added
+    }
+
+    /// What a player gave and voted for, apart.
+    pub(crate) fn taken_part(&self, id: Id) -> TakenPart {
+        TakenPart {
+            ideas: self.own_ideas.get(&id).map_or_default(|(ideas, _)| ideas.clone()),
+            votes: self.user_answers.get(&id).map_or_default(|(choices, _)| {
+                choices
+                    .iter()
+                    .filter_map(|&choice| self.ideas.get(choice).cloned())
+                    .collect()
+            }),
+        }
     }
 
     /// Ranks the board by votes, breaking ties by arrival order.
@@ -870,7 +900,10 @@ impl State {
         now: Timestamp,
         tunnel_finder: F,
     ) -> bool {
-        let usable = ideas.into_iter().filter(|idea| !idea.trim().is_empty()).collect_vec();
+        let usable = ideas
+            .into_iter()
+            .filter(|idea| !self.config.idea_key(idea).is_empty())
+            .collect_vec();
         if usable.is_empty() && !self.idea_submitters.contains(&watcher_id) {
             // Nothing usable arrived, so the player still owes the room an idea.
             return false;
@@ -880,7 +913,9 @@ impl State {
             let idea = self.config.trimmed_idea(idea);
             let (own, _) = self.own_ideas.entry(watcher_id).or_insert_with(|| (Vec::new(), now));
             if own.len() < self.config.max_ideas_per_player
-                && !own.iter().any(|known| known.to_lowercase() == idea.to_lowercase())
+                && !own
+                    .iter()
+                    .any(|known| self.config.idea_key(known) == self.config.idea_key(&idea))
             {
                 own.push(idea);
             }
@@ -891,8 +926,8 @@ impl State {
         let given = self.ideas_by.get(&watcher_id).copied().unwrap_or(0);
         let fresh = usable
             .into_iter()
-            .filter(|idea| !self.seen_ideas.contains(&self.config.trimmed_idea(idea).to_lowercase()))
-            .unique_by(|idea| self.config.trimmed_idea(idea).to_lowercase())
+            .filter(|idea| !self.seen_ideas.contains(&self.config.idea_key(idea)))
+            .unique_by(|idea| self.config.idea_key(idea))
             .take(self.config.max_ideas_per_player.saturating_sub(given))
             .collect_vec();
         let added = self.accept_ideas(fresh);

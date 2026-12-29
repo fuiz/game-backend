@@ -27,8 +27,8 @@ use crate::{
 use super::{
     super::game::IncomingPlayerMessage,
     common::{
-        AnswerHandler, PhasedSlide, ProceedFromSlideIntoSlide, QuestionReceiveMessage, SlideCore, SlideStateManager,
-        SlideTimer, get_answered_count, impl_slide_core,
+        ANSWER_GRACE, AnswerHandler, PhasedSlide, ProceedFromSlideIntoSlide, QuestionReceiveMessage, SlideCore,
+        SlideStateManager, SlideTimer, get_answered_count, impl_slide_core,
     },
     media::Media,
 };
@@ -413,6 +413,11 @@ impl PhasedSlide<Vec<String>> for State {
                 self.shuffled_answers.clone_from(&self.config.answers);
                 // Drawn from the tick so a replay deals the same order players saw.
                 tick.rng().shuffle(&mut self.shuffled_answers);
+                // Three or more dealt in the right order would leave nothing to
+                // do. Two are left to chance, or the answer would be to swap.
+                if self.shuffled_answers.len() > 2 && self.shuffled_answers == self.config.answers {
+                    self.shuffled_answers.rotate_left(1);
+                }
 
                 self.start_timer_at(tick.now());
                 self.reserve_for_players(watchers.specific_count(ValueKind::Player));
@@ -434,7 +439,7 @@ impl PhasedSlide<Vec<String>> for State {
                             to: Phase::AnswersResults,
                         }
                         .into(),
-                        time_limit,
+                        time_limit + ANSWER_GRACE,
                     );
                 }
             }

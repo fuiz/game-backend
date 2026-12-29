@@ -39,7 +39,7 @@ pub enum TextOrMedia {
     /// Media content (images, etc.)
     Media(#[garde(skip)] Media),
     /// Plain text content with length validation
-    Text(#[garde(length(max = ctx.answer_text.max_length))] String),
+    Text(#[garde(length(chars, max = ctx.answer_text.max_length))] String),
 }
 
 /// Borrowed view of [`TextOrMedia`] for outgoing messages.
@@ -73,7 +73,7 @@ impl TextOrMedia {
 #[garde(context(crate::settings::Settings as ctx))]
 pub struct Fuiz {
     /// The title of the Fuiz game (currently unused in gameplay)
-    #[garde(length(max = ctx.fuiz.max_title_length))]
+    #[garde(length(chars, max = ctx.fuiz.max_title_length))]
     pub title: String,
 
     /// The collection of slides/questions in the game
@@ -571,6 +571,20 @@ impl SlideState {
     pub(crate) fn player_answers(&self) -> Vec<(crate::watcher::Id, String)> {
         use crate::fuiz::common::AnswerHandler;
         dispatch_slide!(self, s => s.player_answers())
+    }
+
+    /// The ideas and the votes of a player, when this slide is a brainstorm.
+    pub(crate) fn brainstorm(&self, id: Id) -> Option<brainstorm::TakenPart> {
+        match self {
+            Self::Brainstorm(slide) => Some(slide.taken_part(id)),
+            _ => None,
+        }
+    }
+
+    /// Whether everyone here has answered and the slide has yet to move on.
+    pub(crate) fn is_waiting_for_nobody(&self, watchers: &Watchers) -> bool {
+        use crate::fuiz::common::{Phase, SlideStateManager, all_players_answered};
+        dispatch_slide!(self, s => s.state().next().is_some() && all_players_answered(s, watchers))
     }
 
     /// This slide as the player's recap keeps it, or `None` for an info slide,

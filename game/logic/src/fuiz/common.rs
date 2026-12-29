@@ -459,6 +459,11 @@ pub trait AnswerHandler<AnswerType>: HasSlideCore {
     }
 }
 
+/// How long answers are taken after the clock on screen reaches zero: an answer
+/// given just before still has to travel. It earns no less for it, as scoring
+/// stops falling at the time limit.
+pub(crate) const ANSWER_GRACE: Duration = Duration::from_millis(500);
+
 /// Helper function to add scores to leaderboard (common across all slide types)
 ///
 /// Walks every recorded answer once and folds it into a per-leaderboard-id map
@@ -548,12 +553,11 @@ pub fn get_answered_count<AnswerType, A: AnswerHandler<AnswerType>>(slide: &A) -
 
 /// True when the host should receive an `AnswersCount` tick for this `count`.
 ///
-/// Logarithmic throttle: keeps ~5 bits of precision in `count`, so the host
-/// sees every answer up to 31 and then progressively coarser updates (step ~
-/// 3-6% of current value). For a 4000-player lobby this drops ~4000 ticks per
-/// slide to ~144 without losing perceptual smoothness on the progress bar.
+/// The number is on the host's screen, so in any class or hall it is exact:
+/// every answer up to 511 is told. Past that only 9 significant bits are kept,
+/// which takes a 4000-player lobby from ~4000 ticks per slide to ~1280.
 pub fn should_announce_answered_count(count: usize) -> bool {
-    const SIGNIFICANT_BITS: u32 = 5;
+    const SIGNIFICANT_BITS: u32 = 9;
     count.leading_zeros() + count.trailing_zeros() >= usize::BITS - SIGNIFICANT_BITS
 }
 
@@ -880,51 +884,26 @@ mod tests {
 
     #[test]
     fn small_counts_under_threshold_always_send() {
-        for count in 0..32 {
+        for count in 0..512 {
             assert!(
                 should_announce_answered_count(count),
-                "count {count} should send (below 2^5 shortcut)"
+                "count {count} should send (below 2^9)"
             );
         }
     }
 
     #[test]
-    fn boundary_between_bands_sends_or_skips_as_expected() {
-        // Band 32..63 -> step 2 (send on even).
-        assert!(should_announce_answered_count(32));
-        assert!(!should_announce_answered_count(33));
-        assert!(should_announce_answered_count(34));
-        assert!(!should_announce_answered_count(63));
-        // Band 64..127 -> step 4.
-        assert!(should_announce_answered_count(64));
-        assert!(!should_announce_answered_count(65));
-        assert!(!should_announce_answered_count(66));
-        assert!(should_announce_answered_count(68));
-        // Band 128..255 -> step 8.
-        assert!(should_announce_answered_count(128));
-        assert!(!should_announce_answered_count(129));
-        assert!(should_announce_answered_count(136));
-        assert!(!should_announce_answered_count(132));
-    }
+    fn huge_counts_are_told_in_steps() {
+        // Band 512..1023 -> step 2, band 2048..4095 -> step 8.
+        assert!(should_announce_answered_count(512));
+        assert!(!should_announce_answered_count(513));
+        assert!(should_announce_answered_count(514));
+        assert!(should_announce_answered_count(2056));
+        assert!(!should_announce_answered_count(2052));
 
-    #[test]
-    fn larger_counts_follow_log_pattern() {
-        // Band 1024..2047 -> step 64.
-        assert!(should_announce_answered_count(1024));
-        assert!(should_announce_answered_count(1088)); // 1024 + 64
-        assert!(!should_announce_answered_count(1065));
-        // Band 2048..4095 -> step 128.
-        assert!(should_announce_answered_count(2048));
-        assert!(should_announce_answered_count(2176)); // 2048 + 128
-        assert!(!should_announce_answered_count(2050));
-    }
-
-    #[test]
-    fn send_count_matches_log_total() {
-        // For values 0..4096 the predicate should fire roughly log-many times.
-        // Exact count: 32 (band 0..31) + 16 per band x 7 bands = 144.
-        let sent: usize = (0..4096).filter(|&n| should_announce_answered_count(n)).count();
-        assert_eq!(sent, 144);
+        // 512 (band 0..511) + 256 per band x 3 bands.
+        let sent = (0..4096).filter(|&n| should_announce_answered_count(n)).count();
+        assert_eq!(sent, 1280);
     }
 
     // ---------- calculate_slide_score ----------
@@ -1154,27 +1133,25 @@ mod tests {
         let mut slide = MockSlide::new();
         let watchers = populate_watchers(100);
 
-        // Drive the live-answered count to 32, the first boundary above the
-        // small-value shortcut, so the throttle should fire here.
-        slide.core.live_answered_count = 32;
-
-        slide.handle_post_answer(&watchers, noop_tunnel_finder());
-
-        assert!(!slide.results_sent.get());
-        assert_eq!(slide.last_count_tick.get(), Some(32));
-    }
-
-    #[test]
-    fn handle_post_answer_skips_tick_between_boundaries() {
-        let mut slide = MockSlide::new();
-        let watchers = populate_watchers(100);
-
-        // 33 falls inside the 32..63 band (step 2) but isn't a multiple of 2.
+        // A class of 34 where one more has answered.
         slide.core.live_answered_count = 33;
 
         slide.handle_post_answer(&watchers, noop_tunnel_finder());
 
         assert!(!slide.results_sent.get());
-        assert_eq!(slide.last_count_tick.get(), None, "33 is between throttle ticks");
+        assert_eq!(slide.last_count_tick.get(), Some(33));
+    }
+
+    #[test]
+    fn handle_post_answer_skips_tick_between_boundaries() {
+        let mut slide = MockSlide::new();
+        let watchers = populate_watchers(600);
+
+        slide.core.live_answered_count = 513;
+
+        slide.handle_post_answer(&watchers, noop_tunnel_finder());
+
+        assert!(!slide.results_sent.get());
+        assert_eq!(slide.last_count_tick.get(), None, "513 is between throttle ticks");
     }
 }

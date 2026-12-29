@@ -26,8 +26,8 @@ use crate::{
 use super::{
     super::game::IncomingPlayerMessage,
     common::{
-        AnswerHandler, PhasedSlide, ProceedFromSlideIntoSlide, QuestionReceiveMessage, SlideCore, SlideStateManager,
-        SlideTimer, get_answered_count, impl_slide_core,
+        ANSWER_GRACE, AnswerHandler, PhasedSlide, ProceedFromSlideIntoSlide, QuestionReceiveMessage, SlideCore,
+        SlideStateManager, SlideTimer, get_answered_count, impl_slide_core,
     },
     config::{TextOrMedia, TextOrMediaRef},
     media::Media,
@@ -78,7 +78,7 @@ impl super::common::Phase for Phase {
 #[garde(context(crate::settings::Settings as ctx))]
 pub struct SlideConfig {
     /// The question text that will be displayed to players
-    #[garde(length(min = ctx.question.min_title_length, max = ctx.question.max_title_length))]
+    #[garde(length(chars, min = ctx.question.min_title_length, max = ctx.question.max_title_length))]
     title: String,
     /// Optional media content (images, etc.) to accompany the question
     #[garde(dive)]
@@ -528,7 +528,7 @@ impl PhasedSlide<Vec<usize>> for State {
                             to: Phase::AnswersResults,
                         }
                         .into(),
-                        time_limit,
+                        time_limit + ANSWER_GRACE,
                     );
                 }
             }
@@ -907,7 +907,8 @@ impl QuestionReceiveMessage for State {
                         .len()
                         == selected_answer_indices.len()
                 {
-                    Some(selected_answer_indices)
+                    // In the order shown, whichever was tapped first.
+                    Some(selected_answer_indices.into_iter().sorted_unstable().collect_vec())
                 } else {
                     None
                 }

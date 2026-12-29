@@ -17,6 +17,7 @@ mod names;
 pub mod recap;
 pub mod session;
 pub mod teams;
+mod text;
 pub mod tick;
 pub mod time;
 // Replaying a log means reconstructing persisted state, which is exactly what
