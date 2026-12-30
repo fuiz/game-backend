@@ -36,8 +36,6 @@ async fn fetch_instance(env: &Env, game_id: &str) -> Result<GameManagerInstance>
 }
 
 async fn start_instance(env: &Env, game_manager_instance: &GameManagerInstance) -> Result<String> {
-    console_log!("Preparing request to game manager");
-
     let request = Request::new_with_init(
         "http://example.com",
         &RequestInit {
@@ -52,8 +50,6 @@ async fn start_instance(env: &Env, game_manager_instance: &GameManagerInstance) 
         },
     )?;
 
-    console_log!("Creating game instance");
-
     let game_manager = env
         .durable_object("GAME_MANAGER")?
         .id_from_name("default")?
@@ -63,8 +59,6 @@ async fn start_instance(env: &Env, game_manager_instance: &GameManagerInstance) 
         .fetch_with_request(request)
         .await
         .map_err(|e| Error::RustError(e.to_string()))?;
-
-    console_log!("Parsing game ID from response");
 
     let game_id = response.json().await?;
 
@@ -79,8 +73,6 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     router
         .get("/hello", |_, _| Response::ok("Hello World!"))
         .post_async("/add", |mut req, ctx| async move {
-            console_log!("Received /add request");
-
             let game_request = match req.json::<game::GameRequest>().await {
                 Ok(game_request) => game_request,
                 Err(e) => {
@@ -93,8 +85,6 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
             if let Err(e) = game_request.validate_with(&settings) {
                 return Response::error(e.to_string(), 400);
             }
-
-            console_log!("Creating game with: {:?}", game_request);
 
             let game_namespace = ctx.durable_object("GAME")?;
 
@@ -109,8 +99,6 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
                 console_error!("Error storing game instance: {:?}", e);
                 Error::RustError("Failed to store game instance".to_string())
             })?;
-
-            console_log!("Created game with ID: {}", game_id);
 
             let stub = internal_id.get_stub()?;
 
