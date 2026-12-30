@@ -57,6 +57,9 @@ pub struct SlideRecap {
     /// The right answer as display text, when the slide has one that words can
     /// name. A pin target has none.
     pub(crate) correct_answer: Option<String>,
+    /// Why that is right, when the host wrote it down.
+    #[cfg_attr(feature = "serializable", serde(default))]
+    pub(crate) explanation: Option<String>,
     /// Whether answers on this slide are right or wrong at all.
     #[cfg_attr(feature = "serializable", serde(default))]
     pub(crate) graded: bool,
@@ -80,6 +83,9 @@ pub struct RecapEntry<'a> {
     pub answered_by: Option<&'a str>,
     /// The right answer, absent when the slide has none to name.
     pub correct_answer: Option<&'a str>,
+    /// Why that is right, absent when the host wrote nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explanation: Option<&'a str>,
     /// Whether the slide has a right answer, so a player who skipped a poll
     /// is not counted as missing a question.
     pub graded: bool,
@@ -101,6 +107,7 @@ impl SlideRecap {
             answer: given.and_then(|given| given.answer.as_deref()),
             answered_by: None,
             correct_answer: self.correct_answer.as_deref(),
+            explanation: self.explanation.as_deref(),
             graded: self.graded,
             verdict: given.map_or(Verdict::Unanswered, |given| given.verdict),
             points,
@@ -120,6 +127,7 @@ mod tests {
             number: 2,
             question: "Largest planet?".to_owned(),
             correct_answer: correct_answer.map(str::to_owned),
+            explanation: None,
             graded: correct_answer.is_some(),
             answers: FxHashMap::default(),
         }

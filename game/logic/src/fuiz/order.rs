@@ -88,6 +88,11 @@ pub struct SlideConfig {
     /// Accompanying media
     #[garde(dive)]
     media: Option<Media>,
+    /// Why the right answer is right, shown with the results. It is only ever
+    /// sent along with them, so a player can't read it early.
+    #[garde(length(chars, max = ctx.question.max_explanation_length))]
+    #[serde(default)]
+    explanation: Option<String>,
     /// Duration of the slide-announcement intro shown before the question: an
     /// animation naming the question type and its scoring. Absent means a
     /// default duration; `null` is host-paced (skip manually); a value auto-advances
@@ -210,6 +215,9 @@ pub enum UpdateMessage<'a> {
         answers: &'a [String],
         /// Statistics of how many players got it right and wrong
         results: (usize, usize),
+        /// Why the right answer is right, absent when the host wrote nothing
+        #[serde(skip_serializing_if = "Option::is_none")]
+        explanation: Option<&'a str>,
     },
 }
 
@@ -287,6 +295,9 @@ pub enum SyncMessage<'a> {
         shown: &'a [String],
         /// Statistics: (correct_count, incorrect_count)
         results: (usize, usize),
+        /// Why the right answer is right, absent when the host wrote nothing
+        #[serde(skip_serializing_if = "Option::is_none")]
+        explanation: Option<&'a str>,
     },
 }
 
@@ -317,6 +328,10 @@ impl AnswerHandler<Vec<String>> for State {
         true
     }
 
+    fn explanation(&self) -> Option<&str> {
+        self.config.explanation.as_deref()
+    }
+
     fn describe_correct_answer(&self) -> Option<String> {
         Some(self.describe_answer(&self.config.answers))
     }
@@ -340,6 +355,7 @@ impl AnswerHandler<Vec<String>> for State {
                 &UpdateMessage::AnswersResults {
                     answers: &self.config.answers,
                     results: (correct_count, self.user_answers.len() - correct_count),
+                    explanation: self.config.explanation.as_deref(),
                 }
                 .into(),
                 tunnel_finder,
@@ -603,6 +619,7 @@ impl State {
                     let correct_count = self.correct_count();
                     (correct_count, self.user_answers.len() - correct_count)
                 },
+                explanation: self.config.explanation.as_deref(),
             },
         }
     }

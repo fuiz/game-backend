@@ -213,6 +213,11 @@ pub struct SlideConfig {
     /// client always supplies one.
     #[garde(dive)]
     media: Option<Media>,
+    /// Why the right answer is right, shown with the results. It is only ever
+    /// sent along with them, so a player can't read it early.
+    #[garde(length(chars, max = ctx.question.max_explanation_length))]
+    #[serde(default)]
+    explanation: Option<String>,
     /// Duration of the slide-announcement intro shown before the question.
     /// Absent means a default duration; `null` means host-paced.
     #[garde(custom(|val, ctx: &crate::settings::Settings| ctx.question.validate_introduce_slide(val)))]
@@ -329,6 +334,9 @@ pub enum UpdateMessage<'a> {
         /// Every player pin, for the host's map. Absent for everyone else,
         /// whose screen shows only their own pin against the target.
         results: Option<Results>,
+        /// Why the right answer is right, absent when the host wrote nothing
+        #[serde(skip_serializing_if = "Option::is_none")]
+        explanation: Option<&'a str>,
     },
 }
 
@@ -401,6 +409,9 @@ pub enum SyncMessage<'a> {
         /// Every player pin, for the host's map. Absent for everyone else,
         /// whose screen shows only their own pin against the target.
         results: Option<Results>,
+        /// Why the right answer is right, absent when the host wrote nothing
+        #[serde(skip_serializing_if = "Option::is_none")]
+        explanation: Option<&'a str>,
     },
 }
 
@@ -445,6 +456,10 @@ impl AnswerHandler<Point> for State {
         self.config.correct_area.is_some()
     }
 
+    fn explanation(&self) -> Option<&str> {
+        self.config.explanation.as_deref()
+    }
+
     fn max_points(&self) -> u64 {
         self.config.points_awarded
     }
@@ -467,6 +482,7 @@ impl AnswerHandler<Point> for State {
                         UpdateMessage::AnswersResults {
                             correct_area: self.config.correct_area.as_ref(),
                             results: matches!(kind, ValueKind::Host).then(|| results.clone()),
+                            explanation: self.config.explanation.as_deref(),
                         }
                         .into()
                     })
@@ -701,6 +717,7 @@ impl State {
                 media: self.config.media.as_ref(),
                 correct_area: self.config.correct_area.as_ref(),
                 results: matches!(watcher_kind, ValueKind::Host).then(|| self.results()),
+                explanation: self.config.explanation.as_deref(),
             },
         }
     }
@@ -805,6 +822,7 @@ mod tests {
         SlideConfig {
             title: "Where is Rome?".to_string(),
             media: None,
+            explanation: None,
             introduce_slide: None,
             introduce_question: None,
             time_limit: None,

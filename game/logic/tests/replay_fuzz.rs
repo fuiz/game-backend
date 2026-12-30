@@ -237,10 +237,11 @@ fn random_options(rng: &mut fastrand::Rng) -> Options {
     };
     let presentation = if rng.bool() { r#"{ "symbols": "chess" }"# } else { "{}" };
     serde_json::from_str(&format!(
-        r#"{{ "random_names": {random_names}, "show_answers": {}, "no_leaderboard": {}, "teams": {teams},
+        r#"{{ "random_names": {random_names}, "show_answers": {}, "no_leaderboard": {}, "ignore_speed": {}, "teams": {teams},
              "profanity": "Allow", "auto_advance": {auto_advance}, "presentation": {presentation} }}"#,
         rng.bool(),
         rng.u8(..4) == 0,
+        rng.bool(),
     ))
     .expect("options deserialize")
 }

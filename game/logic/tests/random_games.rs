@@ -560,6 +560,7 @@ fn play(seed: u64, steps: usize) {
     let options = json!({
         "random_names": if rng.u8(..5) == 0 { json!({ "Petname": 2 }) } else { Json::Null },
         "show_answers": rng.bool(), "no_leaderboard": rng.u8(..5) == 0, "teams": teams,
+        "ignore_speed": rng.bool(),
         "auto_advance": { "enabled": rng.bool(), "team_display": delay(&mut rng), "results": delay(&mut rng),
             "leaderboard": delay(&mut rng), "info_slide": delay(&mut rng) },
     });

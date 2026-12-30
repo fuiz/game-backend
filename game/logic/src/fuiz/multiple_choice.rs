@@ -83,6 +83,11 @@ pub struct SlideConfig {
     /// Optional media content (images, etc.) to accompany the question
     #[garde(dive)]
     media: Option<Media>,
+    /// Why the right answer is right, shown with the results. It is only ever
+    /// sent along with them, so a player can't read it early.
+    #[garde(length(chars, max = ctx.question.max_explanation_length))]
+    #[serde(default)]
+    explanation: Option<String>,
     /// Duration of the slide-announcement intro shown before the question: an
     /// animation naming the question type and its scoring. Absent means a
     /// default duration; `null` is host-paced (skip manually); a value auto-advances
@@ -107,7 +112,7 @@ pub struct SlideConfig {
     #[garde(skip)]
     points_awarded: u64,
     /// The available answer choices for this question
-    #[garde(length(max = ctx.multiple_choice.max_answer_count))]
+    #[garde(length(max = ctx.multiple_choice.max_answer_count), dive)]
     answers: Vec<AnswerChoice>,
     /// Whether the question accepts single or multiple answer selections
     #[garde(skip)]
@@ -220,6 +225,9 @@ pub enum UpdateMessage<'a> {
         answers: Vec<TextOrMediaRef<'a>>,
         /// Results showing correctness and selection statistics
         results: Vec<AnswerChoiceResult>,
+        /// Why the right answer is right, absent when the host wrote nothing
+        #[serde(skip_serializing_if = "Option::is_none")]
+        explanation: Option<&'a str>,
     },
 }
 
@@ -297,6 +305,9 @@ pub enum SyncMessage<'a> {
         answers: Vec<TextOrMediaRef<'a>>,
         /// Results showing correctness and selection statistics
         results: Vec<AnswerChoiceResult>,
+        /// Why the right answer is right, absent when the host wrote nothing
+        #[serde(skip_serializing_if = "Option::is_none")]
+        explanation: Option<&'a str>,
     },
 }
 
@@ -304,11 +315,14 @@ pub enum SyncMessage<'a> {
 ///
 /// Each answer choice contains the content to display and whether
 /// it is a correct answer to the question.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[garde(context(crate::settings::Settings as ctx))]
 pub struct AnswerChoice {
     /// Whether this answer choice is correct
+    #[garde(skip)]
     pub correct: bool,
     /// The content of this answer choice (text or media)
+    #[garde(dive)]
     pub content: TextOrMedia,
 }
 
@@ -379,6 +393,10 @@ impl AnswerHandler<Vec<usize>> for State {
         true
     }
 
+    fn explanation(&self) -> Option<&str> {
+        self.config.explanation.as_deref()
+    }
+
     fn describe_correct_answer(&self) -> Option<String> {
         let correct = self
             .config
@@ -419,6 +437,7 @@ impl AnswerHandler<Vec<usize>> for State {
                             count: *answer_count.get(&i).unwrap_or(&0),
                         })
                         .collect_vec(),
+                    explanation: self.config.explanation.as_deref(),
                 }
                 .into(),
                 tunnel_finder,
@@ -795,6 +814,7 @@ impl State {
                             count: *answer_count.get(&i).unwrap_or(&0),
                         })
                         .collect_vec(),
+                    explanation: self.config.explanation.as_deref(),
                 }
             }
         }

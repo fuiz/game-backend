@@ -76,6 +76,11 @@ pub struct SlideConfig {
     /// Accompanying media
     #[garde(dive)]
     media: Option<Media>,
+    /// Why the right answer is right, shown with the results. It is only ever
+    /// sent along with them, so a player can't read it early.
+    #[garde(length(chars, max = ctx.question.max_explanation_length))]
+    #[serde(default)]
+    explanation: Option<String>,
     /// Duration of the slide-announcement intro shown before the question: an
     /// animation naming the question type and its scoring. Absent means a
     /// default duration; `null` is host-paced (skip manually); a value auto-advances
@@ -198,6 +203,9 @@ pub enum UpdateMessage<'a> {
         results: Vec<(&'a str, usize)>,
         /// Case-sensitive check for answers
         case_sensitive: bool,
+        /// Why the right answer is right, absent when the host wrote nothing
+        #[serde(skip_serializing_if = "Option::is_none")]
+        explanation: Option<&'a str>,
     },
 }
 
@@ -257,6 +265,9 @@ pub enum SyncMessage<'a> {
         results: Vec<(&'a str, usize)>,
         /// Whether the answer matching was case-sensitive
         case_sensitive: bool,
+        /// Why the right answer is right, absent when the host wrote nothing
+        #[serde(skip_serializing_if = "Option::is_none")]
+        explanation: Option<&'a str>,
     },
 }
 
@@ -370,6 +381,10 @@ impl AnswerHandler<String> for State {
         true
     }
 
+    fn explanation(&self) -> Option<&str> {
+        self.config.explanation.as_deref()
+    }
+
     fn describe_correct_answer(&self) -> Option<String> {
         // Every accepted spelling would read as a list of alternatives, so the
         // first one the host wrote stands for them.
@@ -398,6 +413,7 @@ impl AnswerHandler<String> for State {
                         answers: answers.clone(),
                         results: self.results_for(kind),
                         case_sensitive: self.config.case_sensitive,
+                        explanation: self.config.explanation.as_deref(),
                     }
                     .into(),
                     &tunnel_finder,
@@ -628,6 +644,7 @@ impl State {
                 answers: self.shown_answers(),
                 results: self.results_for(watcher_kind),
                 case_sensitive: self.config.case_sensitive,
+                explanation: self.config.explanation.as_deref(),
             },
         }
     }

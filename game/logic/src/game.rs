@@ -238,6 +238,10 @@ pub struct Options {
     /// Whether to skip showing leaderboards between questions
     #[garde(skip)]
     no_leaderboard: bool,
+    /// Whether a right answer earns the same points however long it took
+    #[garde(skip)]
+    #[serde(default)]
+    ignore_speed: bool,
     /// Team configuration (None means individual play)
     #[garde(dive)]
     teams: Option<TeamOptions>,
@@ -259,11 +263,25 @@ pub struct Options {
 }
 
 impl Options {
+    /// The state a slide starts from under these options.
+    fn start_slide(&self, slide: &crate::fuiz::config::SlideConfig) -> crate::fuiz::config::SlideState {
+        let mut state = slide.to_state();
+        state.set_ignore_speed(self.ignore_speed);
+        state
+    }
+
     /// Builder-style override for the profanity policy. Useful for tests
     /// and benchmarks that want to construct an `Options` with the censor off.
     #[must_use]
     pub fn with_profanity(mut self, profanity: Profanity) -> Self {
         self.profanity = profanity;
+        self
+    }
+
+    /// Builder-style override for whether answering fast earns more.
+    #[must_use]
+    pub fn with_ignore_speed(mut self, ignore_speed: bool) -> Self {
+        self.ignore_speed = ignore_speed;
         self
     }
 
@@ -1155,7 +1173,7 @@ impl Game {
 
             let mut current_slide = CurrentSlide {
                 index: 0,
-                state: slide.to_state(),
+                state: self.options.start_slide(slide),
             };
 
             current_slide.state.play(
@@ -1208,7 +1226,7 @@ impl Game {
             if self.options.no_leaderboard || !current_slide.state.awards_points() {
                 let next_index = current_slide.index + 1;
                 if let Some(next_slide) = self.fuiz_config.slides.get(next_index) {
-                    let mut state = next_slide.to_state();
+                    let mut state = self.options.start_slide(next_slide);
 
                     state.play(
                         self.team_manager.as_ref(),
@@ -1876,7 +1894,7 @@ impl Game {
             State::Leaderboard(index) => {
                 let next_index = *index + 1;
                 if let Some(slide) = self.fuiz_config.slides.get(next_index) {
-                    let mut state = slide.to_state();
+                    let mut state = self.options.start_slide(slide);
 
                     state.play(
                         self.team_manager.as_ref(),
@@ -2525,6 +2543,7 @@ mod tests {
             random_names: Some(names::NameStyle::default()),
             show_answers: false,
             no_leaderboard: false,
+            ignore_speed: false,
             teams: None,
             profanity: Profanity::Censor,
             auto_advance: AutoAdvance::default(),
@@ -2550,6 +2569,7 @@ mod tests {
             random_names: None,
             show_answers: true,
             no_leaderboard: true,
+            ignore_speed: false,
             teams: Some(team_options),
             profanity: Profanity::Censor,
             auto_advance: AutoAdvance::default(),
@@ -2604,6 +2624,7 @@ mod tests {
             random_names: None,
             show_answers: false,
             no_leaderboard: false,
+            ignore_speed: false,
             teams: None,
             profanity: Profanity::Censor,
             auto_advance: AutoAdvance::default(),
@@ -2631,6 +2652,7 @@ mod tests {
             random_names: Some(crate::names::NameStyle::default()),
             show_answers: true,
             no_leaderboard: true,
+            ignore_speed: false,
             teams: Some(team_options),
             profanity: Profanity::Censor,
             auto_advance: AutoAdvance::default(),
@@ -3802,6 +3824,7 @@ mod tests {
         let fuiz = create_test_fuiz();
         let options = Options {
             no_leaderboard: true,
+            ignore_speed: false,
             ..Default::default()
         };
         let host_id = crate::watcher::Id::new();
@@ -4388,6 +4411,7 @@ mod tests {
         let fuiz = create_test_fuiz();
         let options = Options {
             no_leaderboard: true,
+            ignore_speed: false,
             ..Default::default()
         };
         let host_id = crate::watcher::Id::new();
@@ -4797,6 +4821,7 @@ mod tests {
         let fuiz = create_test_fuiz();
         let options = Options {
             no_leaderboard: true,
+            ignore_speed: false,
             ..Default::default()
         };
         let host_id = crate::watcher::Id::new();
@@ -4994,6 +5019,7 @@ mod tests {
             random_names: Some(crate::names::NameStyle::default()),
             show_answers: true,
             no_leaderboard: false,
+            ignore_speed: false,
             teams: Some(TeamOptions {
                 size: 3,
                 assign_random: true,
@@ -5008,6 +5034,7 @@ mod tests {
             random_names: Some(crate::names::NameStyle::default()),
             show_answers: true,
             no_leaderboard: false,
+            ignore_speed: false,
             teams: Some(TeamOptions {
                 size: 0, // Invalid
                 assign_random: true,

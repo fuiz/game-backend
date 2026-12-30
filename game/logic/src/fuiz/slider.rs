@@ -152,6 +152,11 @@ pub struct SlideConfig {
     /// Accompanying media
     #[garde(dive)]
     media: Option<Media>,
+    /// Why the right answer is right, shown with the results. It is only ever
+    /// sent along with them, so a player can't read it early.
+    #[garde(length(chars, max = ctx.question.max_explanation_length))]
+    #[serde(default)]
+    explanation: Option<String>,
     /// Duration of the slide-announcement intro shown before the question: an
     /// animation naming the question type and its scoring. Absent means a
     /// default duration; `null` is host-paced (skip manually); a value auto-advances
@@ -304,6 +309,9 @@ pub enum UpdateMessage<'a> {
         tolerance: f64,
         /// Aggregated player values
         results: Results,
+        /// Why the right answer is right, absent when the host wrote nothing
+        #[serde(skip_serializing_if = "Option::is_none")]
+        explanation: Option<&'a str>,
     },
 }
 
@@ -381,6 +389,9 @@ pub enum SyncMessage<'a> {
         tolerance: f64,
         /// Aggregated player values
         results: Results,
+        /// Why the right answer is right, absent when the host wrote nothing
+        #[serde(skip_serializing_if = "Option::is_none")]
+        explanation: Option<&'a str>,
     },
 }
 
@@ -427,6 +438,10 @@ impl AnswerHandler<f64> for State {
         true
     }
 
+    fn explanation(&self) -> Option<&str> {
+        self.config.explanation.as_deref()
+    }
+
     fn describe_correct_answer(&self) -> Option<String> {
         let correct = self.describe_answer(&self.config.correct);
         Some(if self.config.tolerance > 0.0 {
@@ -457,6 +472,7 @@ impl AnswerHandler<f64> for State {
                     correct: self.config.correct,
                     tolerance: self.config.tolerance,
                     results: self.results(),
+                    explanation: self.config.explanation.as_deref(),
                 }
                 .into(),
                 tunnel_finder,
@@ -715,6 +731,7 @@ impl State {
                 correct: self.config.correct,
                 tolerance: self.config.tolerance,
                 results: self.results(),
+                explanation: self.config.explanation.as_deref(),
             },
         }
     }
@@ -807,6 +824,7 @@ mod tests {
         SlideConfig {
             title: "How tall?".to_string(),
             media: None,
+            explanation: None,
             introduce_slide: None,
             introduce_question: None,
             time_limit: None,

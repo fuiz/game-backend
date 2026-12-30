@@ -69,6 +69,9 @@ pub struct SlideCore<P: Phase> {
     /// and [`AnswerHandler::mark_watcher_returned`].
     #[cfg_attr(feature = "serializable", serde(default))]
     pub live_answered_count: usize,
+    /// Whether a right answer earns the same however long it took.
+    #[cfg_attr(feature = "serializable", serde(default))]
+    pub ignore_speed: bool,
 }
 
 impl<P: Phase> Default for SlideCore<P> {
@@ -77,6 +80,7 @@ impl<P: Phase> Default for SlideCore<P> {
             state: P::default(),
             answer_start: None,
             live_answered_count: 0,
+            ignore_speed: false,
         }
     }
 }
@@ -374,6 +378,11 @@ pub trait AnswerHandler<AnswerType>: HasSlideCore {
         None
     }
 
+    /// The host's words on why the right answer is right.
+    fn explanation(&self) -> Option<&str> {
+        None
+    }
+
     /// This slide as the recap keeps it once the slide is over. The game
     /// numbers it, since only the game knows which slides came before.
     fn recap(&self, index: usize) -> SlideRecap {
@@ -383,6 +392,7 @@ pub trait AnswerHandler<AnswerType>: HasSlideCore {
             number: 0,
             question: self.question_text().to_owned(),
             correct_answer: self.describe_correct_answer(),
+            explanation: self.explanation().map(str::to_owned),
             graded,
             answers: self
                 .user_answers()
@@ -480,6 +490,8 @@ pub(crate) fn add_scores_to_leaderboard<F: TunnelFinder, AnswerType: Clone, A: A
     tunnel_finder: F,
 ) {
     let starting_instant = slide.timer_at(now);
+    // Without a limit to measure against, every answer earns in full.
+    let time_limit = slide.time_limit().filter(|_| !slide.slide_core().ignore_speed);
 
     let leaderboard_id = |player_id: Id| match &team_manager {
         Some(tm) => tm.get_team(player_id).unwrap_or(player_id),
@@ -493,11 +505,8 @@ pub(crate) fn add_scores_to_leaderboard<F: TunnelFinder, AnswerType: Clone, A: A
         FxHashMap::with_capacity_and_hasher(slide.user_answers().len(), FxBuildHasher);
     for (id, (answer, instant)) in slide.user_answers() {
         let multiplier = slide.score_multiplier(answer);
-        let time_score = calculate_slide_score(
-            slide.time_limit(),
-            instant.duration_since(starting_instant),
-            slide.max_points(),
-        );
+        let time_score =
+            calculate_slide_score(time_limit, instant.duration_since(starting_instant), slide.max_points());
         let score = (time_score as f64 * multiplier) as u64;
         // Teammates may well answer in the same instant: the worker's clock
         // stands still between messages. The recap breaks that tie by id too.

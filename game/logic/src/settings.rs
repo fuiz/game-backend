@@ -79,6 +79,8 @@ pub struct QuestionSettings {
     pub min_title_length: usize,
     /// Maximum length of a question title.
     pub max_title_length: usize,
+    /// Maximum length of the explanation shown with the results.
+    pub max_explanation_length: usize,
     /// Minimum time limit in seconds for answering a question.
     pub min_time_limit: u64,
     /// Maximum time limit in seconds for answering a question.
@@ -222,6 +224,7 @@ impl Default for QuestionSettings {
         Self {
             min_title_length: 0,
             max_title_length: 500,
+            max_explanation_length: 500,
             min_time_limit: 5,
             max_time_limit: 240,
             min_introduce_question: 0,

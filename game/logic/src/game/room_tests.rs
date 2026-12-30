@@ -442,6 +442,86 @@ fn an_answer_ahead_of_a_late_timer_keeps_half_the_points() {
 }
 
 #[test]
+fn a_slow_right_answer_earns_in_full_when_speed_is_ignored() {
+    let mut room = Room::new(&[choice(), choice()], Options::default().with_ignore_speed(true));
+    let ada = room.join("Ada");
+    let bea = room.join("Bea");
+    // The second slide starts from another place in the code than the first.
+    for total in [1000, 2000] {
+        room.go_to("Answers");
+        room.answer(bea, IncomingPlayerMessage::IndexAnswer(1));
+        room.wait(9000);
+        room.answer(ada, RIGHT);
+        room.forget_sent();
+        room.next();
+        assert_eq!(room.heard(ada, "Score")[0]["score"]["points"], total);
+        assert_eq!(room.heard(bea, "Score")[0]["score"]["points"], 0);
+    }
+}
+
+/// A player reading what their phone is sent must not find the answer in it.
+#[test]
+fn an_explanation_is_kept_until_the_results() {
+    const WHY: &str = "because of the moon";
+    let mut explained = 0;
+    for (mut question, open, first, _) in answers_to_everything() {
+        let kind = question.as_object().unwrap().keys().next().unwrap().clone();
+        if !["MultipleChoice", "TypeAnswer", "Order", "Slider", "Pin"].contains(&kind.as_str()) {
+            continue;
+        }
+        explained += 1;
+        question[&kind]["explanation"] = WHY.into();
+        let mut room = Room::new(&[question], Options::default());
+        let ada = room.join("Ada");
+        let bea = room.join("Bea");
+        room.go_to(open);
+        room.answer(ada, first);
+        room.come_back(bea);
+        room.come_back(room.host);
+        for id in [room.host, ada, bea] {
+            assert!(!format!("{:?}", room.sent(id)).contains(WHY), "{kind} gives it away");
+        }
+
+        room.go_to("AnswersResults");
+        for id in [room.host, ada] {
+            assert_eq!(room.heard(id, "explanation"), [WHY], "{kind}");
+        }
+        let again = room.come_back(ada);
+        assert_eq!(
+            again.iter().find_map(|m| find(m, "explanation")),
+            Some(WHY.into()),
+            "{kind}"
+        );
+
+        room.next();
+        assert_eq!(room.heard(ada, "RecapEntry")[0]["explanation"], WHY, "{kind}");
+    }
+    assert_eq!(explained, 6);
+}
+
+#[test]
+fn a_question_without_an_explanation_says_nothing_of_it() {
+    let mut room = Room::new(&[choice()], Options::default());
+    let ada = room.join("Ada");
+    room.go_to("AnswersResults");
+    assert_eq!(room.heard(ada, "explanation"), Vec::<Json>::new());
+}
+
+#[test]
+fn an_answers_picture_is_checked_like_the_questions() {
+    let quiz = |id: &str| -> crate::fuiz::config::Fuiz {
+        let picture = serde_json::json!({ "Media": { "Image": { "Corkboard": { "id": id, "alt": "A cat" } } } });
+        let answers = serde_json::json!({ "answers": [{ "correct": true, "content": picture }] });
+        serde_json::from_value(serde_json::json!({ "title": "", "slides": [slide("MultipleChoice", &answers)] }))
+            .unwrap()
+    };
+    let settings = crate::settings::Settings::default();
+    let id = "a".repeat(settings.corkboard.id_length);
+    assert!(garde::Validate::validate_with(&quiz(&id), &settings).is_ok());
+    assert!(garde::Validate::validate_with(&quiz("short"), &settings).is_err());
+}
+
+#[test]
 fn a_partly_right_choice_reads_as_partly_right() {
     let question = slide(
         "MultipleChoice",

@@ -455,6 +455,7 @@ impl AnswerHandler<Vec<usize>> for State {
             question: self.config.title.clone(),
             correct_answer: None,
             graded: false,
+            explanation: None,
             // Of someone who did both, the later entry, their ideas, stays.
             answers: voted
                 .chain(gave_ideas)

@@ -37,7 +37,7 @@ impl<T: FnOnce(AlarmMessage, std::time::Duration)> ScheduleMessageFn for T {}
 #[garde(context(crate::settings::Settings as ctx))]
 pub enum TextOrMedia {
     /// Media content (images, etc.)
-    Media(#[garde(skip)] Media),
+    Media(#[garde(dive)] Media),
     /// Plain text content with length validation
     Text(#[garde(length(chars, max = ctx.answer_text.max_length))] String),
 }
@@ -283,6 +283,12 @@ impl SlideState {
                 phase: s.state(),
             },
         }
+    }
+
+    /// Has right answers earn the same points however long they took.
+    pub(crate) fn set_ignore_speed(&mut self, ignore_speed: bool) {
+        use crate::fuiz::common::HasSlideCore;
+        dispatch_slide!(self, s => s.slide_core_mut().ignore_speed = ignore_speed);
     }
 
     /// Whether finishing this slide is worth a standings screen.
