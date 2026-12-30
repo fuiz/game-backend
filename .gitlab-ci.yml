@@ -1,17 +1,17 @@
 # GitLab CI configuration for Rust project
 # The exact Rust version, so a new release can't fail a deploy by itself.
-# Update it here and in Dockerfile together.
+# Update it here (images and cache keys) and in Dockerfile together.
 image: rust:1.101.0
 
 # Cache cargo dependencies
 variables:
   CARGO_HOME: $CI_PROJECT_DIR/cargo
-
-cache:
-  key: ${CI_COMMIT_REF_SLUG}
-  paths:
-    - cargo/
-    - target/
+  # Moving the cache took longer than the checks themselves. Debug info and
+  # incremental state are most of its size, and nothing here uses them.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  FF_USE_FASTZIP: "true"
+  CACHE_COMPRESSION_LEVEL: "fastest"
 
 # Define stages
 stages:
@@ -21,6 +21,13 @@ stages:
 
 verify:
   stage: verify
+  # Only the jobs that run Cargo directly have a cache. The Rust version is in
+  # the key so what an older compiler built is dropped; update it with the image.
+  cache:
+    key: verify-rust-1.101.0
+    paths:
+      - cargo/
+      - target/
   before_script:
     - rustc --version && cargo --version
     - rustup component add rustfmt clippy
@@ -30,31 +37,33 @@ verify:
     - cargo doc --all --no-deps --document-private-items
     - cargo test --all-features
 
-.build-image:
+# One job for both images: they come from the same builder stage, so the second
+# only has to copy its binary. Compiled dependencies are kept as a layer in the
+# registry, and are rebuilt when a manifest, Cargo.lock or the base image changes.
+build-images:
   stage: build
   image: docker:latest
   services:
     - docker:dind
   variables:
     DOCKER_TLS_CERTDIR: "/certs"
+    BUILD_CACHE: $CI_REGISTRY_IMAGE/build-cache:latest
   before_script:
     - docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
+    # Exporting the cache needs a builder of its own, and with TLS that needs a context
+    - docker context create ci
+    - docker buildx create --use ci
+  script:
+    - >-
+      docker buildx build --pull --push --target fuiz-server
+      --cache-from type=registry,ref=$BUILD_CACHE
+      --cache-to type=registry,ref=$BUILD_CACHE,mode=max
+      -t $CI_REGISTRY_IMAGE/fuiz-server:$CI_COMMIT_SHORT_SHA -t $CI_REGISTRY_IMAGE/fuiz-server:latest .
+    - >-
+      docker buildx build --pull --push --target corkboard-server
+      -t $CI_REGISTRY_IMAGE/corkboard-server:$CI_COMMIT_SHORT_SHA -t $CI_REGISTRY_IMAGE/corkboard-server:latest .
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-
-build-fuiz-server:
-  extends: .build-image
-  script:
-    - docker build --pull --target fuiz-server -t $CI_REGISTRY_IMAGE/fuiz-server:$CI_COMMIT_SHORT_SHA -t $CI_REGISTRY_IMAGE/fuiz-server:latest .
-    - docker push $CI_REGISTRY_IMAGE/fuiz-server:$CI_COMMIT_SHORT_SHA
-    - docker push $CI_REGISTRY_IMAGE/fuiz-server:latest
-
-build-corkboard-server:
-  extends: .build-image
-  script:
-    - docker build --pull --target corkboard-server -t $CI_REGISTRY_IMAGE/corkboard-server:$CI_COMMIT_SHORT_SHA -t $CI_REGISTRY_IMAGE/corkboard-server:latest .
-    - docker push $CI_REGISTRY_IMAGE/corkboard-server:$CI_COMMIT_SHORT_SHA
-    - docker push $CI_REGISTRY_IMAGE/corkboard-server:latest
 
 # Cloudflare Workers deployment.
 #
@@ -78,7 +87,7 @@ build-corkboard-server:
   # lets whichever finishes last overwrite the other's target directory. It also
   # keeps the wasm target out of the one the check/clippy/test jobs share.
   cache:
-    key: ${CI_COMMIT_REF_SLUG}-${CI_JOB_NAME_SLUG}
+    key: ${CI_JOB_NAME_SLUG}-rust-1.101.0
     paths:
       - cargo/
       - target/
@@ -135,7 +144,6 @@ deploy-corkboard-cloudflare:
 deploy-counter:
   stage: deploy
   image: oven/bun:latest
-  cache: []
   before_script: []
   script:
     - cd game/cloudflare/counter
