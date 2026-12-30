@@ -15,16 +15,21 @@ COPY corkboard/cloudflare/Cargo.toml corkboard/cloudflare/Cargo.toml
 
 # Create stub source files so cargo can resolve the workspace and cache dependencies
 RUN mkdir -p game/logic/src game/server/src game/cloudflare/src \
-             corkboard/logic/src corkboard/server/src corkboard/cloudflare/src && \
+             corkboard/logic/src corkboard/server/src corkboard/cloudflare/src \
+             game/logic/tests && \
     echo '//! stub' > game/logic/src/lib.rs && \
-    echo 'fn main() {}' > game/server/src/main.rs && \
+    printf '//! stub\nfn main() {}\n' > game/server/src/main.rs && \
     echo '//! stub' > game/cloudflare/src/lib.rs && \
     echo '//! stub' > corkboard/logic/src/lib.rs && \
-    echo 'fn main() {}' > corkboard/server/src/main.rs && \
-    echo '//! stub' > corkboard/cloudflare/src/lib.rs
+    printf '//! stub\nfn main() {}\n' > corkboard/server/src/main.rs && \
+    echo '//! stub' > corkboard/cloudflare/src/lib.rs && \
+    touch game/logic/tests/presentation.rs game/logic/tests/wal_replay.rs \
+          game/logic/tests/replay_fuzz.rs game/logic/tests/random_games.rs
 
-# Build dependencies only (cached layer)
-RUN cargo build --release --package fuiz-server --package corkboard-server 2>/dev/null || true
+# Build dependencies only (cached layer). If this fails, a manifest likely names
+# a file that needs a stub above. Don't ignore the failure: every build would
+# then compile all the dependencies again.
+RUN cargo build --release --locked --package fuiz-server --package corkboard-server
 
 # Copy actual source code
 COPY . .
@@ -33,7 +38,7 @@ COPY . .
 RUN find game corkboard -name "*.rs" -exec touch {} +
 
 # Build the real binaries
-RUN cargo build --release --package fuiz-server --package corkboard-server
+RUN cargo build --release --locked --package fuiz-server --package corkboard-server
 
 # Stage 2: Runtime for fuiz-server
 FROM debian:trixie-slim AS fuiz-server
