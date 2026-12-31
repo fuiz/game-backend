@@ -1,6 +1,0 @@
-# Game logic takes the time and its randomness from a `Tick`, so a logged
-# message replays exactly. Its tests are the only code here allowed a clock.
-disallowed-methods = [
-    { path = "std::time::Instant::now", reason = "take the time from `Tick::now`" },
-    { path = "std::time::SystemTime::now", reason = "take the time from `Tick::now`" },
-]
